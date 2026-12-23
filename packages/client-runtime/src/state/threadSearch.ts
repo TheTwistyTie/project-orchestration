@@ -201,6 +201,7 @@ export function filterSearchableThreads<
  * environments, which its own ranking matches, and whether to skip message search.
  */
 export const ThreadSearchScope = Schema.Struct({
+  includeArchived: Schema.optionalKey(Schema.Boolean),
   /** Per-environment project filter; environments absent from this map are skipped. */
   projectIdsByEnvironment: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Array(ProjectId)),
@@ -307,6 +308,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         const result = get(
           options.getSearchAtom(environmentId, {
             query,
+            ...(scope.includeArchived ? { includeArchived: true } : {}),
             ...(envProjectIds === undefined ? {} : { projectIds: envProjectIds }),
             ...(before === null
               ? {}

@@ -99,6 +99,7 @@ export interface DeleteProjectInput extends CommandMetadata {
 }
 
 export interface CreateThreadInput extends CommandMetadata {
+  readonly inheritTopicModeFrom?: ThreadId;
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
@@ -157,6 +158,7 @@ export interface VisitThreadInput extends ThreadCommandInput {
 export type MarkThreadUnreadInput = ThreadCommandInput;
 
 export interface UpdateThreadMetadataInput extends ThreadCommandInput {
+  readonly queueControl?: { readonly paused: boolean; readonly expectedRevision: number };
   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
@@ -168,6 +170,8 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
+  readonly expectedRuntimeMode?: RuntimeMode;
+  readonly expectedPermissionRevision?: number;
   readonly runtimeMode: RuntimeMode;
 }
 
@@ -316,6 +320,7 @@ export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
 }
 
 export interface EditQueuedRunInput extends ThreadCommandInput {
+  readonly expectedQueueEditRevision?: number;
   readonly modelSelection?: ModelSelection;
   readonly runId: RunId;
   readonly text: string;
@@ -445,15 +450,30 @@ const getProjection = (
 // A dispatch uses the mode at commit time. Replaying after a lost reply could start a
 // new run under permissions another client raised, so recovery only reads the original run.
 export const confirmSideChatTurn = Effect.fn("EnvironmentCommands.confirmSideChatTurn")(
-  function* (input: { readonly threadId: ThreadId; readonly messageId: MessageId }) {
-    const { thread, runs } = yield* getProjection(input.threadId, { fields: ["runs"] }).pipe(
+  function* (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly allowMissingDraft?: boolean;
+  }) {
+    const projection = yield* getProjection(input.threadId, {
+      fields: ["runs", "messages"],
+    }).pipe(
+      Effect.catchTags({
+        OrchestrationV2GetThreadProjectionError: (error) =>
+          input.allowMissingDraft && error.threadMissing && error.threadId === input.threadId
+            ? Effect.succeed(null)
+            : Effect.fail(error),
+      }),
       Effect.timeout(2_000),
     );
+    if (projection === null) return false;
+    const { thread, runs, messages } = projection;
     return (
       thread.id === input.threadId &&
       thread.archivedAt === null &&
       thread.deletedAt === null &&
-      runs.some((run) => run.userMessageId === input.messageId)
+      (runs.some((run) => run.userMessageId === input.messageId) ||
+        messages.some((message) => message.role === "user" && message.id === input.messageId))
     );
   },
 );
@@ -590,6 +610,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
 ) {
   return yield* dispatch({
     type: "thread.create",
+    ...(input.inheritTopicModeFrom ? { inheritTopicModeFrom: input.inheritTopicModeFrom } : {}),
     commandId: yield* allocateCommandId(input),
     createdBy: "user",
     creationSource: input.creationSource ?? "web",
@@ -809,12 +830,14 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.title !== undefined ||
       input.branch !== undefined ||
       input.worktreePath !== undefined ||
+      input.queueControl !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
       input.limitRecovery !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
+        ...(input.queueControl ? { queueControl: input.queueControl } : {}),
         ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),
         commandId,
         threadId: input.threadId,
@@ -844,6 +867,12 @@ export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRunt
   function* (input: SetThreadRuntimeModeInput) {
     return yield* dispatch({
       type: "thread.runtime-mode.set",
+      ...(input.expectedPermissionRevision === undefined
+        ? {}
+        : { expectedPermissionRevision: input.expectedPermissionRevision }),
+      ...(input.expectedRuntimeMode === undefined
+        ? {}
+        : { expectedRuntimeMode: input.expectedRuntimeMode }),
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       runtimeMode: input.runtimeMode,
@@ -1357,24 +1386,29 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     input.edit === undefined
       ? undefined
       : yield* persistAttachments(input.threadId, input.edit.messageId, input.edit.attachments);
-  return yield* dispatch({
-    type: "queued-run.edit",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    runId: input.runId,
-    text: input.text,
-    ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-    ...(attachments === undefined ? {} : { attachments }),
-    ...(input.edit?.context && attachments
-      ? {
-          context: remapComposerContextAttachments(
-            input.edit.context,
-            input.edit.attachments,
-            attachments,
-          ),
-        }
-      : {}),
-  });
+  return yield* resendAfterSocketLoss(
+    dispatch({
+      type: "queued-run.edit",
+      ...(input.expectedQueueEditRevision === undefined
+        ? {}
+        : { expectedQueueEditRevision: input.expectedQueueEditRevision }),
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      runId: input.runId,
+      text: input.text,
+      ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+      ...(attachments === undefined ? {} : { attachments }),
+      ...(input.edit?.context && attachments
+        ? {
+            context: remapComposerContextAttachments(
+              input.edit.context,
+              input.edit.attachments,
+              attachments,
+            ),
+          }
+        : {}),
+    }),
+  );
 });
 
 export type LinkThreadPullRequestInput = Omit<

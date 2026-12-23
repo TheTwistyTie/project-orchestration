@@ -2235,6 +2235,64 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,
     }),
+    ownershipLive: createEnvironmentSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:ownership-live",
+      subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.subscribeProjectOwnership>) =>
+        subscribe(WS_METHODS.subscribeProjectOwnership, input),
+      idleTtlMs: 0,
+    }),
+    readManifest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:manifest-read",
+      tag: WS_METHODS.projectsReadFile,
+    }),
+    createManifest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:manifest-create",
+      tag: WS_METHODS.projectsWriteFile,
+    }),
+    projectOwnershipRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:ownership-read",
+      tag: WS_METHODS.projectOwnershipRead,
+    }),
+    projectIndependent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:independent",
+      tag: WS_METHODS.projectIndependent,
+    }),
+    projectKnowledgeRefresh: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:knowledge-refresh",
+      tag: WS_METHODS.projectKnowledgeRefresh,
+    }),
+    projectPlan: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:projectPlan",
+      tag: WS_METHODS.projectPlan,
+    }),
+    projectCoordinatorSetup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:coordinator-setup",
+      tag: WS_METHODS.projectCoordinatorSetup,
+    }),
+    projectPermissions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:projectPermissions",
+      tag: WS_METHODS.projectPermissions,
+    }),
+    projectSafety: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:projectSafety",
+      tag: WS_METHODS.projectSafety,
+    }),
+    projectQueue: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:projectQueue",
+      tag: WS_METHODS.projectQueue,
+    }),
+    projectExchanges: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-exchanges",
+      tag: WS_METHODS.projectExchanges,
+    }),
+    projectJournal: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-journal",
+      tag: WS_METHODS.projectJournal,
+    }),
+    projectOwnershipChange: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:ownership-change",
+      tag: WS_METHODS.projectOwnershipChange,
+    }),
     retryResourceTelemetry: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:retry-resource-telemetry",
       tag: WS_METHODS.serverRetryResourceTelemetry,

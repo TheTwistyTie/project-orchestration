@@ -498,3 +498,38 @@ describe("thread workflows", () => {
     expect(queuedRunMoves(queued.slice(0, 1), 0)).toEqual([]);
   });
 });
+
+it("shows ranked humans first, keeps paused Send now disabled and blocks cross-priority moves", () => {
+  const runs = [4, 1, 1].map((priority, index) => ({
+    id: "run" + index,
+    userMessageId: "m" + index,
+    ordinal: index + 1,
+    status: "queued",
+    inbox: {
+      acceptedAtMs: 0,
+      intervalMs: 60000,
+      priority,
+      reason: priority === 1 ? "human" : "message",
+    },
+  }));
+  const project = {
+    thread: { id: "thread", queueControl: { paused: true, revision: 1 } },
+    runs,
+    messages: runs.map((r) => ({ id: r.userMessageId, text: r.id })),
+    turnItems: [],
+    providerThreads: [],
+    providerTurns: [],
+    providerSessions: [],
+  };
+  const state = deriveThreadQueueWorkflowState(project as never);
+  expect(state.queuedRuns.map((r) => r.run.id)).toEqual(["run1", "run2", "run0"]);
+  expect(state.canSendNow).toBe(false);
+  expect(state.canPromoteToSteer).toBe(false);
+  expect(queuedRunMoves(state.queuedRuns, 1)[1]?.beforeRunId).toBeUndefined();
+  expect(queuedRunMoves(state.queuedRuns.slice(0, 2), 0)[1]?.beforeRunId).toBeNull();
+  const mixed = deriveThreadQueueWorkflowState({
+    ...project,
+    runs: [{ ...runs[0], inbox: undefined }, ...runs.slice(1)],
+  } as never);
+  expect(mixed.queuedRuns.map((r) => r.run.id)).toEqual(["run0", "run1", "run2"]);
+});

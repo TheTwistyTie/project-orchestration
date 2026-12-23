@@ -1,3 +1,4 @@
+import { CommandId } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -718,4 +719,27 @@ export function createChildThreadApprovalsAtom(input: {
   });
   const empty = Atom.make<ReadonlyArray<ChildThreadApproval>>([]);
   return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
+}
+
+// Keep only the latest choice per prompt in this renderer. The host stores durable command receipts.
+const attempts = new Map<
+  string,
+  { decision: ProviderApprovalDecision; feedback?: string; commandId: CommandId }
+>();
+const maxApprovalAttempts = 128;
+export function approvalAttemptId(
+  randomUUID: () => string,
+  key: string,
+  id: RuntimeRequestId,
+  decision: ProviderApprovalDecision,
+  feedback?: string,
+) {
+  const request = JSON.stringify([key, id]);
+  const previous = attempts.get(request);
+  if (previous && previous.decision === decision && previous.feedback === feedback)
+    return previous.commandId;
+  const commandId = CommandId.make(`approval:${randomUUID()}`);
+  if (attempts.size >= maxApprovalAttempts) attempts.delete(attempts.keys().next().value!);
+  attempts.set(request, { decision, ...(feedback === undefined ? {} : { feedback }), commandId });
+  return commandId;
 }

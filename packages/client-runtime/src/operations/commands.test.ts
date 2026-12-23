@@ -1,4 +1,6 @@
 import {
+  OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2DispatchCommandError,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -536,6 +538,43 @@ describe("V2 environment commands", () => {
       expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "RpcClientError" });
       // Callers keep the command id to resend it later rather than issuing a new command.
       expect(isLostTransportCause(exit.cause)).toBe(true);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("only retries a missing projection for an uncreated local draft", () =>
+    Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({ commands: [], projects: [] });
+      const healthy = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      const lookup = (allowMissingDraft: boolean) =>
+        confirmSideChatTurn({
+          threadId: v2ThreadId,
+          messageId: MessageId.make("pending"),
+          allowMissingDraft,
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      for (const threadMissing of [true, false]) {
+        const client = {
+          ...healthy.client,
+          [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: () =>
+            Effect.fail(
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: v2ThreadId,
+                message: "lookup failed",
+                threadMissing,
+              }),
+            ),
+        } as unknown as WsRpcProtocolClient;
+        yield* SubscriptionRef.set(supervisor.session, Option.some({ ...healthy, client }));
+        if (threadMissing) expect(yield* lookup(true)).toBe(false);
+        else expect(Exit.isFailure(yield* Effect.exit(lookup(true)))).toBe(true);
+        expect(Exit.isFailure(yield* Effect.exit(lookup(false)))).toBe(true);
+      }
+      const rejected = new OrchestrationV2DispatchCommandError({
+        commandId: CommandId.make("rejected"),
+        commandType: "message.dispatch",
+        message: "rejected",
+        rejected: true,
+      });
+      expect(isAtomCommandOutcomeUnknown(AsyncResult.fail(rejected))).toBe(false);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

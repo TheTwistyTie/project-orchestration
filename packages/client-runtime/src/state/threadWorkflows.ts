@@ -1,8 +1,10 @@
+import * as DateTime from "effect/DateTime";
 import {
   type ChatAttachment,
   isCompactionCommandMessage,
   type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts";
+import { moveClass, inboxOrder } from "@t3tools/shared/recipientQueue";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { mSource, msg } from "gt-i18n";
@@ -216,11 +218,20 @@ export function deriveThreadQueueWorkflowState(
       (turn) => turn.runAttemptId === activeRun.activeAttemptId && turn.status === "running",
     );
   const stopRequested = runStopRequested(projection, activeRun?.id) && !promoteSkipsCompaction;
-  const queuedRuns = copySorted(
-    getUserQueuedThreadRuns(projection),
-    (left, right) =>
-      (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
-      left.ordinal - right.ordinal,
+  const visible = getUserQueuedThreadRuns(projection);
+  const visibleIds = new Set(visible.map((r) => r.id));
+  const ranked = inboxOrder(
+    projection.runs.filter((r) => r.status === "queued"),
+    DateTime.toEpochMillis(DateTime.nowUnsafe()),
+  );
+  const queuedRuns = (
+    ranked?.filter((r) => visibleIds.has(r.id)) ??
+    copySorted(
+      visible,
+      (left, right) =>
+        (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
+        left.ordinal - right.ordinal,
+    )
   ).map((run) => {
     const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
     return {
@@ -241,31 +252,41 @@ export function deriveThreadQueueWorkflowState(
     queuedRuns,
     isHeld: projection.runs.some((run) => run.status === "queued" && run.queueHeld === true),
     canSendNow:
+      !projection.thread.queueControl?.paused &&
       activeRun === null &&
       projection.thread.archivedAt == null &&
       projection.thread.deletedAt == null,
     canPromoteToSteer:
-      promoteSkipsCompaction ||
-      ((activeRun?.status === "preparing" || activeRun?.status === "starting") &&
-        (capabilities === undefined || canSteer)) ||
-      (hasSteerableProviderTurn && canSteer),
+      !projection.thread.queueControl?.paused &&
+      (promoteSkipsCompaction ||
+        ((activeRun?.status === "preparing" || activeRun?.status === "starting") &&
+          (capabilities === undefined || canSteer)) ||
+        (hasSteerableProviderTurn && canSteer)),
     promoteSkipsCompaction,
   };
 }
 
 /** A move inserts before the destination's successor. Null appends, undefined disables. */
 export function queuedRunMoves(
-  queued: ReadonlyArray<{ readonly run: Pick<Run, "id"> }>,
+  queued: ReadonlyArray<{ readonly run: Pick<Run, "id" | "inbox"> }>,
   index: number,
   resolve: M = mSource,
 ) {
   if (queued.length < 2 || !queued[index]) return [];
+  const stamp = DateTime.toEpochMillis(DateTime.nowUnsafe());
+  const group = moveClass(queued[index].run.inbox, stamp);
+  const allowed = (i: number) => group !== null && moveClass(queued[i]?.run.inbox, stamp) === group;
   return [
-    { id: "moveUp", title: resolve(msg("Move up")), beforeRunId: queued[index - 1]?.run.id },
+    {
+      id: "moveUp",
+      title: resolve(msg("Move up")),
+      beforeRunId: allowed(index - 1) ? queued[index - 1]?.run.id : undefined,
+    },
     {
       id: "moveDown",
       title: resolve(msg("Move down")),
-      beforeRunId: queued[index + 1] ? (queued[index + 2]?.run.id ?? null) : undefined,
+      beforeRunId:
+        allowed(index + 1) && queued[index + 1] ? (queued[index + 2]?.run.id ?? null) : undefined,
     },
   ] as const;
 }
