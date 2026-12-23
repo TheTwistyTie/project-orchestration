@@ -5,41 +5,80 @@
 > [!IMPORTANT]
 > **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-This fork adds a project layer on top of individual agent threads. You talk to one orchestrator. It proposes topics, you approve them, and the dashboard shows what is running, what is queued and what needs you.
+This fork adds a project layer on top of individual agent threads. You talk to one orchestrator. It turns the conversation into a plan, you approve the plan once, and it runs the work as separate topics while you watch from a dashboard.
 
 This page covers only what this fork adds. It is experimental: see [status and limits](#status-and-limits) before relying on it.
 
-![Project dashboard with the orchestrator chat on the left and a tree of topics on the right](docs/project-orchestration/dashboard.png)
+![A real project: the orchestrator chat on the left, ten planned topics in the middle, and the working topic open on the right](docs/project-orchestration/dashboard.png)
 
-**Jump to:** [Topic tree](#topic-tree) · [Plan approval](#plans-you-approve) · [Delegation](#delegation-and-worker-limits) · [Inbox and queue](#inbox-and-queue) · [Goals and decisions](#goals-and-decisions) · [Permissions](#project-wide-permissions) · [Projects home](#projects-home) · [Try it](#try-it)
+**Jump to:** [One plan, one approval](#one-plan-one-approval) · [Topics](#topics-that-know-what-they-depend-on) · [Dashboard views](#dashboard-views) · [Goals](#goals-and-blockers) · [Delegation](#delegation-and-worker-limits) · [Agents](#agent-configuration) · [Project knowledge](#project-knowledge) · [Projects home](#projects-home) · [Try it](#try-it)
 
 ## Features
 
-### Topic tree
+### One plan, one approval
 
-Every thread has a place in the project. Topics can be nested, given a priority from P2 to P5, and linked to the work they depend on. Anything waiting on you rises to the top.
+Describe what you want. The orchestrator drafts the whole project as one plan, split into sections with priorities and prerequisites. Ask for changes in the chat and the draft is replaced. When it looks right, approve it once.
 
-Click a topic to open its thread beside the orchestrator, with its own draft.
+![Expanding a draft plan, approving it, and watching each section become a topic](docs/project-orchestration/plan-approval.gif)
 
-![Collapsing topics, then opening a thread beside the orchestrator](docs/project-orchestration/topic-tree.gif)
+- Nothing in the draft is approved until you click **Approve project plan**
+- An approval for an outdated draft is rejected, so you always approve what you can see
+- Approval never gives an agent more access than the project allows
+- Prefer smaller steps? Turn on **Approve each topic separately**
 
-- Active and settled work are kept apart
-- Group topics or move them under a different supervisor, with undo
-- Rows show dependencies, so you can see why something is waiting
+### Topics that know what they depend on
 
-### Plans you approve
+Each approved section becomes a topic with its own agent thread, a priority from P2 to P5, and links to the work it is waiting for. Select a topic to open its thread beside the orchestrator.
 
-The orchestrator proposes a topic with an objective, acceptance criteria and prerequisites. Approving the plan, creating the topic and starting the work are separate steps, so approving a plan never starts an agent by surprise.
+![A topic agent rendering test images while the other topics wait for it to finish](docs/project-orchestration/topic-working.gif)
 
-![Approving a plan, creating its topic and finding it in the tree](docs/project-orchestration/plan-approval.gif)
+- Topics that need an approval or an answer are labelled in the list
+- Results go back to the orchestrator for review, not straight to you
+- Search, filter, sort, group and move topics, and keep settled work out of the way
 
-### Delegation and worker limits
-
-Choose how much the orchestrator can do by itself. Delegation is off until you turn it on.
+### Dashboard views
 
 <table>
 <tr>
-<td width="50%"><img src="docs/project-orchestration/delegation.gif" alt="Switching to supervised orchestration, raising the worker limit to 8, then pausing new assignments"></td>
+<td width="50%"><img src="docs/project-orchestration/project-views.gif" alt="Moving through the Threads, Plans, Goals and Delegation views of a real project"></td>
+<td valign="top">
+
+**Threads** shows active work and what it is waiting for.
+
+**Plans** lists approved sections and whether their topic exists yet.
+
+**Queue** shows messages waiting for an agent. Yours go ahead of machine messages, and machine messages move up as they wait.
+
+**More** holds goals, decisions, delegation, grouping and settled threads.
+
+**Global inbox** in the sidebar collects questions from every project. Agents ask their supervisor first, so a question reaches you only after it has been passed up.
+
+</td>
+</tr>
+</table>
+
+### Goals and blockers
+
+<table>
+<tr>
+<td width="50%"><img src="docs/project-orchestration/goals.png" alt="Goals and blockers list showing which topics are blocked and what they are waiting on"></td>
+<td valign="top">
+
+A to-do list for the whole project, filled in from the approved plan.
+
+Each goal shows whether it is queued, in progress, with the orchestrator, waiting on subtasks, blocked or done, and names what is holding it up.
+
+The orchestrator reviews each result before marking it done.
+
+</td>
+</tr>
+</table>
+
+### Delegation and worker limits
+
+<table>
+<tr>
+<td width="50%"><img src="docs/project-orchestration/delegation.png" alt="Delegation settings with one of four worker slots busy"></td>
 <td valign="top">
 
 | Mode           | What it allows                                 |
@@ -49,58 +88,34 @@ Choose how much the orchestrator can do by itself. Delegation is off until you t
 | **Supervised** | Only the orchestrator can delegate             |
 | **Autonomous** | The orchestrator and topic organizers delegate |
 
-Set a limit of 1, 2, 4 or 8 workers, or pause new assignments. Pausing leaves running work and your own messages alone.
+Delegation is off until you turn it on. Set a limit of 1, 2, 4 or 8 workers, or pause new assignments without stopping running work.
 
-The bar shows which slots are busy, reserved and free.
-
-</td>
-</tr>
-</table>
-
-### Inbox and queue
-
-<table>
-<tr>
-<td width="50%"><img src="docs/project-orchestration/project-views.gif" alt="Moving from the thread tree to the inbox and then the queue"></td>
-<td valign="top">
-
-**Inbox.** Agents ask their supervisor first. A question reaches you only when it has been passed up, along with the path it took.
-
-**Queue.** Your messages go ahead of machine messages. Machine messages move up as they wait, so low-priority work is not stuck forever.
-
-- Pause or resume a thread's queue
-- See waiting work across the whole project
-- Spot long waits and check delivery receipts
-
-The server enforces queue order, so it does not depend on which window is open.
+**Limit agent access** lowers the permissions of agents that already exist. Lowering a parent also lowers the topics and subagents under it.
 
 </td>
 </tr>
 </table>
 
-### Goals and decisions
+### Agent configuration
 
-Goals record what "done" means, what blocks them, and whether you have accepted the outcome. The decision register keeps the choices that shaped the project, so they do not get lost in old chats.
+Choose which model and how much reasoning each role gets: topic agents, subagents, reviewers and quality assurance. Start from a profile or set your own.
 
-<table>
-<tr>
-<td width="50%"><img src="docs/project-orchestration/goals.png" alt="Goals and blockers panel"></td>
-<td width="50%"><img src="docs/project-orchestration/decisions.png" alt="Decision register panel"></td>
-</tr>
-</table>
+![Agent configuration with profiles, role defaults, planning options and permissions for new threads](docs/project-orchestration/agent-configuration.png)
 
-A short project summary stays at the top of the dashboard. It keeps earlier revisions and can refresh after new orchestrator replies.
+The same page sets how the orchestrator plans, whether workers share a checkout or use worktrees, how often they report, and the permissions new threads start with. An agent cannot grant more access than it has.
 
-### Project-wide permissions
+### Project knowledge
 
 <table>
 <tr>
-<td width="50%"><img src="docs/project-orchestration/project-settings.png" alt="Project settings with a delegation limit and a default permission mode"></td>
+<td width="50%"><img src="docs/project-orchestration/project-knowledge.png" alt="Project knowledge panel with a summary, direction and objectives"></td>
 <td valign="top">
 
-Set the permission mode that new topics start with, and the most access delegated agents may ask for. An agent can never grant more access than it has.
+The dashboard keeps a short summary of the project, its direction, decisions, constraints and open questions, so they do not get lost in a long chat.
 
-Need to rein things in? Lower the permissions of several running agents in one step under **Advanced**.
+It can refresh after new orchestrator replies, and earlier revisions stay available.
+
+You can also record a decision yourself. Later summaries take it into account.
 
 </td>
 </tr>
@@ -108,11 +123,9 @@ Need to rein things in? Lower the permissions of several running agents in one s
 
 ### Projects home
 
-All your projects in one place, with search, favorites and compact tiles. Start a project from here, or open a quick thread that does not belong to one yet.
+All your projects in one place, with search, favorites and compact tiles. Start a project here, or open a quick thread that does not belong to one yet.
 
-![Projects home with a gallery of projects](docs/project-orchestration/projects-home.png)
-
-The sidebar puts projects first and adds a global inbox for questions from every project.
+![Projects home with illustrated project tiles](docs/project-orchestration/projects-home.png)
 
 ### Also included, with less testing
 
@@ -132,24 +145,25 @@ vp run dev
 ```
 
 1. Open the pairing URL printed in the terminal. The plain address will not sign in a new browser.
-2. Open a project to see its dashboard.
-3. To turn the feature on or off, go to **Settings → Labs → Project orchestration**. It is on in development and off by default in production builds.
+2. Open a project and tell the orchestrator what you want to build.
+3. Before you approve a plan, open **More → Delegation & worker limits** and choose Supervised or Autonomous. With delegation off, topics are created but no agent starts on them.
+
+The feature is on in development and off by default in production builds. Change that under **Settings → Labs → Project orchestration**.
 
 For the desktop app, run `vp run dev:desktop` instead. The [development guide](docs/operations/00_development.md) has more detail.
-
-![Project orchestration settings in Labs](docs/project-orchestration/labs-settings.png)
 
 ## Status and limits
 
 This is a personal, experimental project.
 
-- Most testing used simulated agents, not long sessions with real providers
+- Use on real projects has only just started. Most earlier testing used simulated agents
+- Autonomous work uses your own provider accounts and can use a lot of quota. Start with a low worker limit
 - Work across several devices has not been proven on real machines
 - Web and desktop have the full feature. Mobile has only small supporting changes
 - Many new labels are in English only
 - The app itself still shows upstream names and icons. They belong to T3 Tools, Inc. and must be replaced before anyone distributes a build of this fork
 
-The screenshots and GIFs show the real interface with made-up project data. The upstream wordmark is hidden in them.
+**About the images:** all of them are captures of the running app with real agents. "Mountain Valley" is a real project being built with this fork, using autonomous delegation and four workers. "Harbor Lights" and the other tiles are a small demo. Images are cropped to leave out the upstream wordmark, waiting time is cut from the GIFs, and one local file path is covered.
 
 ## How this repository is organized
 
