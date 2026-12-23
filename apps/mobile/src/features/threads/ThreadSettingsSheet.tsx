@@ -45,6 +45,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, ScrollView, View } from "react-native";
+import { useExistingThreadPermissions } from "./useExistingThreadPermissions";
 import { READABLE_WIDTH_STYLE, ROW_MIN_HEIGHT } from "../../components/ui/listMetrics";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, {
@@ -86,7 +87,6 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useThreadReportedModelSelection } from "../../state/entities";
 import {
   setComposerDraftText,
-  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftSettings,
 } from "../../state/use-composer-drafts";
@@ -306,6 +306,7 @@ type ThreadSettingsSessionProps = {
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
+  readonly existingThread?: boolean;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
 };
 
@@ -564,11 +565,18 @@ function ThreadSettingsSessionProvider(
     }
     void Haptics.selectionAsync();
     if (selection) {
-      props.onSelectModel(selection);
       const mode = compatibleRuntimeModeForChoices(
         props.runtimeMode,
         runtimeModeChoicesForSupportedModes(selection.supportedRuntimeModes),
       );
+      if (mode !== props.runtimeMode && props.existingThread) {
+        Dialog.alert(
+          gt`Choose permissions first`,
+          gt`This model does not support the current permission level. Select a compatible level before changing models.`,
+        );
+        return;
+      }
+      props.onSelectModel(selection);
       if (mode !== props.runtimeMode) props.onUpdateRuntimeMode(mode);
     }
     props.onClose();
@@ -1294,11 +1302,12 @@ export function ExistingThreadSettingsRouteScreen({
   const structure = useQuietThreadStructure(selectedThreadDetailRef);
   const reportedModelSelection = useThreadReportedModelSelection(selectedThreadDetailRef);
   const threadKey = scopedThreadKey(route.params.environmentId, route.params.threadId);
+  const changePermissions = useExistingThreadPermissions(threadKey);
   const queuedRunEdit = useQueuedRunEdit(threadKey);
   // A queued edit can end while the sheet is open; the prompt then belongs to the thread's draft.
   const draftKey = activeComposerDraftKey(threadKey, route.params.draftKey, queuedRunEdit);
   const draftSettings = useComposerDraftSettings(draftKey);
-  const threadDraftSettings = useComposerDraftSettings(threadKey);
+
   const prompt = useComposerDraft(draftKey).text;
 
   if (!selectedThread) {
@@ -1347,8 +1356,9 @@ export function ExistingThreadSettingsRouteScreen({
         rememberModelOptions(modelSelection.instanceId, modelSelection.model, options ?? []);
         updateModelSelection({ ...modelSelection, options });
       }}
-      runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
-      onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      runtimeMode={selectedThread.runtimeMode}
+      existingThread
+      onUpdateRuntimeMode={changePermissions}
       onClose={() => navigation.goBack()}
     />
   );

@@ -45,6 +45,25 @@ describe("extractPairingUrlFromQrPayload", () => {
 });
 
 describe("parsePairingUrl", () => {
+  it("keeps the separate Pilot HTTPS port across iOS QR, manual entry and WebSocket setup", () => {
+    const host = "desktop.example.ts.net:8443";
+    const hosted =
+      "https://app.t3.codes/pair?host=" +
+      encodeURIComponent("https://" + host + "/") +
+      "#token=test-code";
+    const qr = "t3code://pair?pairingUrl=" + encodeURIComponent(hosted);
+    const parsed = parsePairingUrl(extractPairingUrlFromQrPayload(qr));
+    expect(parsed).toEqual({ host: "https://" + host, code: "test-code" });
+    for (const address of [parsed.host, host]) {
+      const pairingUrl = buildPairingUrl(address, parsed.code);
+      expect(resolveRemotePairingTarget({ pairingUrl })).toEqual({
+        credential: "test-code",
+        httpBaseUrl: "https://" + host + "/",
+        wsBaseUrl: "wss://" + host + "/",
+      });
+    }
+  });
+
   it("reads hosted pairing links into backend host fields", () => {
     expect(
       parsePairingUrl(

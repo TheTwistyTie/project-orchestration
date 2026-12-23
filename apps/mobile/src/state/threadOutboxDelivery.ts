@@ -435,7 +435,7 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
       );
       updateComposerDraftSettings(draftKey, {
         ...(kept.modelSelection !== undefined ? { modelSelection: kept.modelSelection } : {}),
-        ...(kept.runtimeMode !== undefined ? { runtimeMode: kept.runtimeMode } : {}),
+        runtimeMode: kept.creation ? kept.runtimeMode : undefined,
         ...(kept.interactionMode !== undefined ? { interactionMode: kept.interactionMode } : {}),
       });
       // Flush before removal: append only schedules persistence, leaving the queue as the sole durable copy.
@@ -542,7 +542,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (editing()) return yield* withdraw(getComposerDraftSnapshot(draftKey));
       updateComposerDraftSettings(draftKey, {
         ...(queuedMessage.modelSelection ? { modelSelection: queuedMessage.modelSelection } : {}),
-        ...(queuedMessage.runtimeMode ? { runtimeMode: queuedMessage.runtimeMode } : {}),
+        ...(queuedMessage.creation && queuedMessage.runtimeMode
+          ? { runtimeMode: queuedMessage.runtimeMode }
+          : { runtimeMode: undefined }),
         ...(queuedMessage.interactionMode
           ? { interactionMode: queuedMessage.interactionMode }
           : {}),
@@ -906,24 +908,10 @@ export function createThreadOutboxDelivery(): {
 
     if (settings.runtimeMode !== thread.runtimeMode) {
       if (!hasAccess()) return;
-      const runtimeResult = yield* deliveryCommand(threadEnvironment.setRuntimeMode, {
-        environmentId: queuedMessage.environmentId,
-        input: {
-          commandId: settingsCommandId(queuedMessage, "runtime-mode"),
-          threadId: queuedMessage.threadId,
-          runtimeMode: settings.runtimeMode,
-          createdAt: queuedMessage.createdAt,
-        },
-      });
-      if (AsyncResult.isFailure(runtimeResult)) {
-        const m = yield* Effect.promise(() => getMessages());
-        if (!hasAccess()) return;
-        const failure = reportCommandFailure(queuedMessage, runtimeResult, "settings-sync", m);
-        if (failure?.action === "restore") {
-          return yield* restoreQueuedMessage(queuedMessage, failure.message);
-        }
-        return yield* retryDelivery;
-      }
+      return yield* restoreQueuedMessage(
+        queuedMessage,
+        initialMessages(msg`Permissions changed. Review the thread settings before sending again.`),
+      );
     }
 
     if (settings.interactionMode !== thread.interactionMode) {

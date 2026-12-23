@@ -1,3 +1,5 @@
+import { uuidv4 as approvalUuid } from "../../lib/uuid";
+import { approvalAttemptId } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
@@ -39,7 +41,17 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           setError(null);
           const result = await respond({
             environmentId: entry.thread.environmentId,
-            input: { threadId: entry.thread.threadId, requestId, decision },
+            input: {
+              threadId: entry.thread.threadId,
+              requestId,
+              decision,
+              commandId: approvalAttemptId(
+                approvalUuid,
+                JSON.stringify([entry.thread.environmentId, entry.thread.threadId]),
+                requestId,
+                decision,
+              ),
+            },
           });
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             const failure = squashAtomCommandFailure(result);

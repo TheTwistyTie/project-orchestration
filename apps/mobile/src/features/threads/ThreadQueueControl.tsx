@@ -204,6 +204,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         {
           runId,
           messageId: entry.messageId,
+          queueEditRevision: entry.run.queueEditRevision ?? 0,
           originalText: entry.text,
           modelSelection: entry.message?.followsThreadSelection
             ? (appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target))?.projection

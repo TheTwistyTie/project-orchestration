@@ -2,7 +2,7 @@ import { useComposerAttachmentActions } from "./use-composer-attachment-actions"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, isRuntimeModeAbove } from "@t3tools/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
@@ -333,7 +333,6 @@ export function useThreadComposerState(input: {
         ? selectedThreadKey
         : queuedEditDraftKey(selectedThreadKey, queuedRunEdit.runId);
   const selectedDraft = useComposerDraftSettings(composerDraftKey);
-  const threadDraftSettings = useComposerDraftSettings(selectedThreadKey);
   const selectedThreadQueueCount = selectedThreadQueuedMessages.length;
   const selectedThread = selectedThreadShell;
   const serverConfig = selectedEnvironmentRuntime?.serverConfig;
@@ -349,7 +348,7 @@ export function useThreadComposerState(input: {
     serverConfig?.providers ?? [],
     selectedDraft.freshContext === true,
   );
-  const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
+  const runtimeMode = selectedThread?.runtimeMode ?? null;
   // Plan mode is not offered to users; every send runs in build mode.
   const interactionMode = selectedThread ? DEFAULT_PROVIDER_INTERACTION_MODE : null;
   const canSwitchThreadProvider = threadAllowsProviderSwitch({
@@ -605,6 +604,7 @@ export function useThreadComposerState(input: {
       input: {
         threadId: thread.id,
         runId: edit.runId,
+        expectedQueueEditRevision: edit.queueEditRevision ?? 0,
         text: restoreAttachmentOnlyBootstrapPrompt(text, payload.attachments.length > 0),
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
@@ -623,7 +623,11 @@ export function useThreadComposerState(input: {
       if (!finishSave(false)) return;
       Dialog.alert(
         resolve(msg("Could not save the queued message")),
-        resolve(msg("It may have already started. Your edit is still in the composer.")),
+        resolve(
+          msg(
+            "The message may have changed or started. Copy your draft before reopening it to compare.",
+          ),
+        ),
       );
       return;
     }
@@ -774,7 +778,11 @@ export function useThreadComposerState(input: {
               ),
             },
             {
-              runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+              // A saved draft can narrow a new side chat, but never elevate it.
+              runtimeMode:
+                draft.runtimeMode && isRuntimeModeAbove(thread.runtimeMode, draft.runtimeMode)
+                  ? draft.runtimeMode
+                  : thread.runtimeMode,
               modelSelection,
             },
           );
@@ -937,7 +945,7 @@ export function useThreadComposerState(input: {
       attachments,
       context: draft.context,
       modelSelection,
-      runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+      runtimeMode: thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(compactBeforeSend
         ? { compactBeforeSend, dispatchMode: "queue" as const }

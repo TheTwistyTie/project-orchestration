@@ -323,6 +323,7 @@ describe("mobile task permissions", () => {
       input: {
         threadId: "thread",
         requestId: "approval",
+        commandId: "approval:uuid",
         decision: "decline",
         feedback: "Keep my draft",
       },
@@ -415,6 +416,28 @@ describe("mobile task permissions", () => {
       expect.not.objectContaining({ compactBeforeSend: true }),
     );
     expect(state.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ freshContext: true }));
+  });
+
+  it("does not elevate a Supervised side chat from a stale Full access draft", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.serverConfig = {
+      ...state.serverConfig,
+      environment: { capabilities: { sideChats: true } },
+    } as ServerConfig;
+    const previous = state.thread.runtimeMode;
+    try {
+      state.thread.runtimeMode = "approval-required";
+      state.draft = { ...state.draft, text: "/side review this", runtimeMode: "full-access" };
+      const startSideChat = vi.fn(async () => true);
+      await useThreadComposerState({ startSideChat }).onSendMessage();
+      expect(startSideChat).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ runtimeMode: "approval-required" }),
+      );
+    } finally {
+      state.thread.runtimeMode = previous;
+    }
   });
 
   it("starts a side chat for /side instead of sending to the thread", async () => {
@@ -623,7 +646,12 @@ describe("mobile task permissions", () => {
     await requests.onRespondToApproval(RuntimeRequestId.make("approval"), "accept");
     expect(state.approve).toHaveBeenCalledWith({
       environmentId: "secondary",
-      input: { threadId: "thread", requestId: "approval", decision: "accept" },
+      input: {
+        threadId: "thread",
+        commandId: "approval:uuid",
+        requestId: "approval",
+        decision: "accept",
+      },
     });
   });
 

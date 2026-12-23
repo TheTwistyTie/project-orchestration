@@ -1,3 +1,5 @@
+import { uuidv4 as approvalUuid } from "../lib/uuid";
+import { approvalAttemptId } from "@t3tools/client-runtime/state/thread-requests";
 import * as Dialog from "../components/ui/Dialog";
 import { useMessages, msg } from "gt-react-native";
 
@@ -396,6 +398,13 @@ export function useSelectedThreadRequests() {
         threadId: selectedThreadShell.id,
         requestId,
         decision,
+        commandId: approvalAttemptId(
+          approvalUuid,
+          JSON.stringify([selectedThreadShell.environmentId, selectedThreadShell.id]),
+          requestId,
+          decision,
+          feedback,
+        ),
         ...(feedback === undefined ? {} : { feedback }),
       },
     });

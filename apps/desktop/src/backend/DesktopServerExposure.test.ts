@@ -173,6 +173,49 @@ describe("DesktopServerExposure", () => {
     ),
   );
 
+  it.effect("paired Pilot serves the phone through Tailscale without opening the LAN", () =>
+    withHarness(
+      lanNetworkInterfaces,
+      Effect.gen(function* () {
+        const service = yield* DesktopServerExposure.DesktopServerExposure;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setServerExposureMode("network-accessible");
+        yield* service.configureFromSettings({ port: 28473 });
+        assert.isFalse((yield* service.backendConfig).tailscaleServeEnabled);
+        yield* service.setTailscaleServeEnabled({ enabled: true, port: 8443 });
+        const state = yield* service.configureFromSettings({ port: 28473 });
+        assert.equal(state.mode, "local-only");
+        assert.isNull(state.endpointUrl);
+        const backend = yield* service.backendConfig;
+        assert.equal(backend.bindHost, "127.0.0.1");
+        assert.equal(backend.tailscaleServePort, 8443);
+        assert.isTrue(backend.tailscaleServeEnabled);
+        assert.equal(
+          (yield* service.setMode("network-accessible").pipe(Effect.flip))._tag,
+          "PilotNetworkExposureError",
+        );
+      }),
+      { T3CODE_LOCAL_PILOT: "1", T3CODE_PILOT_PAIRING: "1" },
+    ),
+  );
+
+  it.effect("normal Pilot launch ignores network settings from a paired session", () =>
+    withHarness(
+      lanNetworkInterfaces,
+      Effect.gen(function* () {
+        const service = yield* DesktopServerExposure.DesktopServerExposure;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        yield* settings.setServerExposureMode("network-accessible");
+        yield* settings.setTailscaleServe({ enabled: true, port: Option.none() });
+        yield* service.configureFromSettings({ port: 4173 });
+        const state = yield* service.backendConfig;
+        assert.equal(state.bindHost, "127.0.0.1");
+        assert.isFalse(state.tailscaleServeEnabled);
+      }),
+      { T3CODE_LOCAL_PILOT: "1" },
+    ),
+  );
+
   it.effect("starts local-only, Serve off, when a managed policy keeps clients local", () =>
     withHarness(
       lanNetworkInterfaces,

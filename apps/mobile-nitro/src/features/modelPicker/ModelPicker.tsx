@@ -147,9 +147,10 @@ export function useThreadPicks(ref: ThreadRef | null) {
     options,
     selection,
     current,
+    existing: shell != null,
     runtimeMode:
-      settings.runtimeMode ??
       shell?.runtimeMode ??
+      settings.runtimeMode ??
       (draftProjectId ? defaultNewThreadRuntimeMode(config, project) : "full-access"),
   };
 }
@@ -695,13 +696,17 @@ function ModelPickerContent() {
     : filtered;
 
   const descriptors = optionDescriptors(current, selection);
-  const runtimeModes = RUNTIME_MODE_CHOICES.filter(
-    (choice) =>
-      (current?.supportedRuntimeModes === undefined ||
-        current.supportedRuntimeModes.includes(choice.mode)) &&
-      (managedRuntimeModeDenial(config?.managedPolicy, choice.mode) === undefined ||
-        choice.mode === runtimeMode),
-  );
+  // Existing Nitro threads do not have a revision-aware command. Display the host mode only.
+  const runtimeModes =
+    !draftTarget && threadPicks.existing
+      ? RUNTIME_MODE_CHOICES.filter((choice) => choice.mode === runtimeMode)
+      : RUNTIME_MODE_CHOICES.filter(
+          (choice) =>
+            (current?.supportedRuntimeModes === undefined ||
+              current.supportedRuntimeModes.includes(choice.mode)) &&
+            (managedRuntimeModeDenial(config?.managedPolicy, choice.mode) === undefined ||
+              choice.mode === runtimeMode),
+        );
 
   const actionsRef = useRef<PickerActions>({
     selectRail: () => {},
@@ -763,7 +768,7 @@ function ModelPickerContent() {
           target.onUpdateRuntimeMode(mode);
           return;
         }
-        setComposerRuntimeMode(target, mode);
+        if (!threadPicks.existing) setComposerRuntimeMode(target, mode);
       },
     };
   });

@@ -243,6 +243,7 @@ export function reorderQueuedRun(ref: ThreadRef, runId: RunId, beforeRunId: RunI
 export interface QueuedRunEdit {
   readonly runId: RunId;
   readonly messageId: MessageId;
+  readonly queueEditRevision?: number;
   readonly originalText: string;
   /** Includes files whose chips the user deleted; read `keptQueuedEditAttachments` instead. */
   readonly existingAttachments: ReadonlyArray<ChatAttachment>;
@@ -529,6 +530,7 @@ export async function saveQueuedRunEdit(
     input: {
       threadId: ref.threadId,
       runId: edit.runId,
+      expectedQueueEditRevision: edit.queueEditRevision ?? 0,
       text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
       ...(edit.followsThreadSelection ? {} : { modelSelection: edit.modelSelection }),
       edit: {
@@ -556,6 +558,10 @@ export async function saveQueuedRunEdit(
     return null;
   }
   return finish(false)
-    ? mNow(msg("It may have already started. Your edit is still in the composer."))
+    ? mNow(
+        msg(
+          "The message may have changed or started. Copy your draft before reopening it to compare.",
+        ),
+      )
     : null;
 }

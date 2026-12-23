@@ -1,3 +1,5 @@
+import { randomUUID as approvalUuid } from "../platform/native.ts";
+import { approvalAttemptId } from "@t3tools/client-runtime/state/thread-requests";
 import {
   buildPendingUserInputAnswers,
   type PendingUserInputDraftAnswer,
@@ -146,6 +148,13 @@ export function respondToApproval(
         threadId: ref.threadId,
         requestId,
         decision,
+        commandId: approvalAttemptId(
+          approvalUuid,
+          JSON.stringify([ref.environmentId, ref.threadId]),
+          requestId,
+          decision,
+          feedback,
+        ),
         ...(feedback === undefined ? {} : { feedback }),
       },
     }),

@@ -250,7 +250,17 @@ export class DesktopTailscaleServePersistenceError extends Schema.TaggedError<De
   }
 }
 
+export class PilotNetworkExposureError extends Schema.TaggedError<PilotNetworkExposureError>()(
+  "PilotNetworkExposureError",
+  {},
+) {
+  override get message(): string {
+    return "Pilot keeps LAN access off. Launch in pairing mode and use Tailscale Serve instead.";
+  }
+}
+
 export const DesktopServerExposureSetModeError = Schema.Union([
+  PilotNetworkExposureError,
   DesktopServerExposureNoNetworkAddressError,
   DesktopServerExposureModePersistenceError,
 ]);
@@ -491,14 +501,22 @@ export const make = Effect.gen(function* () {
   // The server refuses to bind wider than the policy's clients allow, so network access or Serve
   // saved before the policy would keep the backend from starting. The backend runs without them;
   // the saved choice stays for when the policy allows it.
-  const remoteAllowed = yield* (yield* DesktopManagedPolicy.DesktopManagedPolicy).read.pipe(
-    Effect.map((found) => found?.document.limits?.clients?.includes("remote") ?? true),
-    Effect.orElseSucceed(() => false),
-  );
+  const pilot = Option.contains(config.localPilot, "1");
+  const pilotLocalOnly = pilot && !Option.contains(config.pilotPairing, "1");
+  const remoteAllowed =
+    !pilotLocalOnly &&
+    (yield* (yield* DesktopManagedPolicy.DesktopManagedPolicy).read.pipe(
+      Effect.map((found) => found?.document.limits?.clients?.includes("remote") ?? true),
+      Effect.orElseSucceed(() => false),
+    ));
   const withinPolicy = (settings: DesktopAppSettings.DesktopSettings) =>
-    remoteAllowed
+    remoteAllowed && !pilot
       ? settings
-      : { ...settings, serverExposureMode: "local-only" as const, tailscaleServeEnabled: false };
+      : {
+          ...settings,
+          serverExposureMode: "local-only" as const,
+          tailscaleServeEnabled: remoteAllowed && settings.tailscaleServeEnabled,
+        };
 
   const readCurrentState = (currentNetworkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces) =>
     Ref.get(stateRef).pipe(
@@ -533,6 +551,7 @@ export const make = Effect.gen(function* () {
   const setMode = Effect.fn("desktop.serverExposure.setMode")(function* (
     mode: DesktopServerExposureMode,
   ) {
+    if (pilot && mode === "network-accessible") return yield* new PilotNetworkExposureError({});
     yield* Effect.annotateCurrentSpan({ mode });
     const previous = yield* Ref.get(stateRef);
     const currentSettings = yield* desktopSettings.get;

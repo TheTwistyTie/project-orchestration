@@ -156,6 +156,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
       beginQueuedRunEdit(target, {
         runId,
         messageId: entry.messageId,
+        queueEditRevision: entry.run.queueEditRevision ?? 0,
         originalText,
         existingAttachments: entry.attachments,
         context: entry.context,

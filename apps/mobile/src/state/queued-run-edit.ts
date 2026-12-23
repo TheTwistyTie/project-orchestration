@@ -46,6 +46,7 @@ export interface QueuedRunEdit {
   readonly followsThreadSelection?: boolean;
   readonly runId: RunId;
   readonly messageId: MessageId;
+  readonly queueEditRevision?: number;
   readonly originalText: string;
   /** Includes files whose chips the user deleted; read `keptQueuedEditAttachments` instead. */
   readonly existingAttachments: ReadonlyArray<ChatAttachment>;
