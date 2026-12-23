@@ -5,7 +5,7 @@ def edit(p,a,b):
  p=Path(p);s=p.read_text('utf8');assert a in s,(p,a);p.write_text(s.replace(a,b),'utf8')
 for name in subprocess.check_output(['git','ls-files','apps/web/src','apps/desktop/src','apps/server/src','packages/shared/src','apps/web/index.html','apps/web/public/manifest.webmanifest'],text=True).splitlines():
  p=Path(name)
- if p.suffix not in ('.ts','.tsx','.html','.webmanifest') or '.test.' in name:continue
+ if p.suffix not in ('.ts','.tsx','.html','.webmanifest') or ('.test.' in name and name != 'apps/server/src/peer/PeerLinks.test.ts'):continue
  s=p.read_text('utf8')
  t=s.replace('T3 Code','Horizon Studio').replace('T3 Connect','Remote access').replace('T3 Chat Pro','Pro').replace('T3 Chat','Chat').replace('com.t3tools.t3code','io.thetwistytie.horizonstudio').replace('github.com/pingdotgg/t3code','github.com/TheTwistyTie/project-orchestration').replace('github.com/t3-oss/t3code','github.com/TheTwistyTie/project-orchestration').replace('>T3<','>Horizon<').replace('aria-label="T3"','aria-label="Horizon Studio"')
  if s!=t:p.write_text(t,'utf8')
@@ -25,6 +25,5 @@ edit(d+'DesktopUserData.ts','"t3code-v2"','"Horizon Studio"')
 edit(d+'DesktopEnvironment.ts','input.isPackaged && input.platform === "win32"','false')
 edit(d+'DesktopEnvironment.ts','displayName: `${APP_BASE_NAME} (${stageLabel})`','displayName: APP_BASE_NAME')
 edit(d+'DesktopApp.ts','DEFAULT_DESKTOP_BACKEND_PORT = 3773','DEFAULT_DESKTOP_BACKEND_PORT = 29473')
-edit('apps/server/src/project/LocalPilot.ts','T3-Improvements','HorizonStudio')
 subprocess.run(['node','horizon/icons.cjs'],check=True)
 edit('apps/web/vite.config.ts','T3 Code','Horizon Studio')

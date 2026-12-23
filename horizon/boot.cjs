@@ -1,8 +1,8 @@
 const {app}=require("electron");
 const path=require("node:path"),fs=require("node:fs");
 const home=path.join(app.getPath("appData"),"HorizonStudio","pilot-i","state");
-for(const key of Object.keys(process.env)) if(/^(T3CODE_|VITE_)/.test(key)) delete process.env[key];
-Object.assign(process.env,{T3CODE_HOME:home,T3CODE_HOST:"127.0.0.1",T3CODE_LOCAL_PILOT:"1",T3CODE_DISABLE_AUTO_UPDATE:"1",T3CODE_DESKTOP_KEEP_OTHER_DEV_APPS:"1",T3CODE_DESKTOP_APP_USER_MODEL_ID:"io.thetwistytie.horizonstudio"});
+for(const key of Object.keys(process.env)) if(/^(T3CODE_(HOME|HOST|PORT|LOCAL_PILOT|PILOT_PAIRING|DESKTOP_DEV_SERVER_URL)|VITE_DEV_SERVER_URL)$/.test(key)) delete process.env[key];
+Object.assign(process.env,{T3CODE_HOME:home,T3CODE_DISABLE_AUTO_UPDATE:"1",T3CODE_DESKTOP_KEEP_OTHER_DEV_APPS:"1",T3CODE_DESKTOP_APP_USER_MODEL_ID:"io.thetwistytie.horizonstudio"});
 app.setName("Horizon Studio");
 const data=path.join(app.getPath("appData"),"Horizon Studio");
 fs.mkdirSync(data,{recursive:true});app.setPath("userData",data);app.setPath("sessionData",data);

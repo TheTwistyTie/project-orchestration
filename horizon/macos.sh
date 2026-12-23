@@ -10,7 +10,7 @@ bundle="Horizon Studio.app"
 mv ElectronRuntime/Electron.app "$bundle"
 res="$bundle/Contents/Resources"
 mv "$res/default_app.asar" ElectronRuntime/
-mv hz-stage "$res/app"
+mv hz-stage2 "$res/app"
 cp Horizon.icns "$res/electron.icns"
 cp icon.png "$res/icon.png"
 mv "$bundle/Contents/MacOS/Electron" "$bundle/Contents/MacOS/Horizon Studio"
@@ -20,7 +20,7 @@ import plistlib
 root=Path("Horizon Studio.app/Contents")
 file=root/"Info.plist"
 info=plistlib.loads(file.read_bytes())
-info.update(CFBundleDisplayName="Horizon Studio",CFBundleName="Horizon Studio",CFBundleExecutable="Horizon Studio",CFBundleIdentifier="io.thetwistytie.horizonstudio",CFBundleIconFile="electron.icns",CFBundleShortVersionString="0.2.0",CFBundleVersion="201",NSMicrophoneUsageDescription="Horizon Studio uses the microphone when you dictate a message.",NSLocalNetworkUsageDescription="Connect to your development environments on your local network.")
+info.update(CFBundleDisplayName="Horizon Studio",CFBundleName="Horizon Studio",CFBundleExecutable="Horizon Studio",CFBundleIdentifier="io.thetwistytie.horizonstudio",CFBundleIconFile="electron.icns",CFBundleShortVersionString="0.2.0",CFBundleVersion="202",NSMicrophoneUsageDescription="Horizon Studio uses the microphone when you dictate a message.",NSLocalNetworkUsageDescription="Connect to your development environments on your local network.")
 info.pop("CFBundleIconName",None)
 file.write_bytes(plistlib.dumps(info))
 for f in (root/'Resources').glob('*.lproj/InfoPlist.strings'):

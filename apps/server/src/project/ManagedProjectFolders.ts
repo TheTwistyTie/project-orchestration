@@ -24,7 +24,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import { localPilot } from "./LocalPilot.ts";
+import { orchestrationDefaults } from "./LocalPilot.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -426,7 +426,7 @@ const make = Effect.gen(function* () {
       );
     // Claude keys project memory by working directory, even after that directory is recycled.
     const slug = newProjectFolderName(name);
-    const folderName = localPilot(config.baseDir)
+    const folderName = orchestrationDefaults(config.baseDir)
       ? slug + "--" + id.replaceAll("-", "").slice(0, 16)
       : slug;
     const claimed = yield* claimFreeFolder(

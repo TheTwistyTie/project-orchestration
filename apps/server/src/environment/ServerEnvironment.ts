@@ -1,4 +1,4 @@
-import { localPilot } from "../project/LocalPilot.ts";
+import { localPilot, orchestrationDefaults } from "../project/LocalPilot.ts";
 import {
   EnvironmentId,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -335,7 +335,7 @@ export const make = Effect.gen(function* () {
       independentOrchestration: !pilot,
       projectLiveSync: !pilot,
       projectCoordinator: true,
-      ...(pilot ? { pilotProjectDefaults: true } : {}),
+      ...(orchestrationDefaults(serverConfig.baseDir) ? { pilotProjectDefaults: true } : {}),
       projectKnowledge: true,
       projectIndependent: !pilot,
       projectTopics: true,

@@ -1,4 +1,4 @@
-import { localPilot } from "../project/LocalPilot.ts";
+import { localPilot, orchestrationDefaults } from "../project/LocalPilot.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -612,6 +612,15 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
 
 it.effect("isolates only the dedicated pilot home and preserves stricter policy", () =>
   Effect.gen(function* () {
+    for (const home of [
+      "C:/Local/HorizonStudio/pilot-i/state",
+      "/Users/test/Library/Application Support/HorizonStudio/pilot-i/state",
+    ]) {
+      assert.isFalse(localPilot(home));
+      assert.isTrue(orchestrationDefaults(home));
+    }
+    assert.isFalse(orchestrationDefaults("/other/HorizonStudio/pilot-i/state-copy"));
+    assert.isTrue(orchestrationDefaults("C:/Local/T3-Improvements/pilot-i/state"));
     assert.isTrue(localPilot("C:/Local/T3-Improvements/pilot-i/state"));
     assert.isTrue(localPilot("C:\\Local\\T3-Improvements\\pilot-i\\state"));
     assert.isFalse(localPilot("C:/Local/T3-Improvements/state"));

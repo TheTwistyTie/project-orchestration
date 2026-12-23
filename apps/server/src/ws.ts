@@ -1,4 +1,4 @@
-import { localPilot } from "./project/LocalPilot.ts";
+import { localPilot, orchestrationDefaults } from "./project/LocalPilot.ts";
 import { EventSinkV2 } from "./orchestration-v2/EventSink.ts";
 import { approvalNotice } from "./project/TopicDelivery.ts";
 import { copyProjectBrief } from "./project/ProjectBrief.ts";
@@ -2315,7 +2315,7 @@ export const layerServerConfigWsRpc = (options: {
         yield* serverEnvironment.getEnvironmentId,
         serverSettings.getSettings,
         managedFolders.isScratchProject,
-        localPilot(config.baseDir),
+        orchestrationDefaults(config.baseDir),
       );
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
@@ -3271,7 +3271,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         yield* registry.getEnvironmentId,
         (yield* ServerSettings.ServerSettingsService).getSettings,
         (yield* ManagedProjectFolders.ManagedProjectFolders).isScratchProject,
-        localPilot((yield* ServerConfig.ServerConfig).baseDir),
+        orchestrationDefaults((yield* ServerConfig.ServerConfig).baseDir),
       );
       const independent = yield* makeIndependent;
       const refreshKnowledge = yield* makeKnowledge;
