@@ -1,123 +1,164 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# Project Orchestration
 
-<h1 align="center">T3 Code</h1>
+**One project, one orchestrator, and a clear view of every agent working for you.**
 
-<p align="center">The open-source control plane for coding agents.</p>
+> [!IMPORTANT]
+> **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+This fork adds a project layer on top of individual agent threads. You talk to one orchestrator. It proposes topics, you approve them, and the dashboard shows what is running, what is queued and what needs you.
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+This page covers only what this fork adds. It is experimental: see [status and limits](#status-and-limits) before relying on it.
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+![Project dashboard with the orchestrator chat on the left and a tree of topics on the right](docs/project-orchestration/dashboard.png)
 
-It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+**Jump to:** [Topic tree](#topic-tree) · [Plan approval](#plans-you-approve) · [Delegation](#delegation-and-worker-limits) · [Inbox and queue](#inbox-and-queue) · [Goals and decisions](#goals-and-decisions) · [Permissions](#project-wide-permissions) · [Projects home](#projects-home) · [Try it](#try-it)
 
-## What you get
+## Features
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
-- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
-- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
+### Topic tree
 
-## Install
+Every thread has a place in the project. Topics can be nested, given a priority from P2 to P5, and linked to the work they depend on. Anything waiting on you rises to the top.
 
-### Desktop app
+Click a topic to open its thread beside the orchestrator, with its own draft.
 
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
+![Collapsing topics, then opening a thread beside the orchestrator](docs/project-orchestration/topic-tree.gif)
 
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
+- Active and settled work are kept apart
+- Group topics or move them under a different supervisor, with undo
+- Rows show dependencies, so you can see why something is waiting
 
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+### Plans you approve
 
-### Command line
+The orchestrator proposes a topic with an objective, acceptance criteria and prerequisites. Approving the plan, creating the topic and starting the work are separate steps, so approving a plan never starts an agent by surprise.
 
-This installs the `t3` command. Run `t3` to start the server and open the web app.
+![Approving a plan, creating its topic and finding it in the tree](docs/project-orchestration/plan-approval.gif)
 
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
+### Delegation and worker limits
+
+Choose how much the orchestrator can do by itself. Delegation is off until you turn it on.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/project-orchestration/delegation.gif" alt="Switching to supervised orchestration, raising the worker limit to 8, then pausing new assignments"></td>
+<td valign="top">
+
+| Mode           | What it allows                                 |
+| -------------- | ---------------------------------------------- |
+| **Manual**     | Waits for your direction                       |
+| **Assisted**   | Suggests work, but cannot delegate             |
+| **Supervised** | Only the orchestrator can delegate             |
+| **Autonomous** | The orchestrator and topic organizers delegate |
+
+Set a limit of 1, 2, 4 or 8 workers, or pause new assignments. Pausing leaves running work and your own messages alone.
+
+The bar shows which slots are busy, reserved and free.
+
+</td>
+</tr>
+</table>
+
+### Inbox and queue
+
+<table>
+<tr>
+<td width="50%"><img src="docs/project-orchestration/project-views.gif" alt="Moving from the thread tree to the inbox and then the queue"></td>
+<td valign="top">
+
+**Inbox.** Agents ask their supervisor first. A question reaches you only when it has been passed up, along with the path it took.
+
+**Queue.** Your messages go ahead of machine messages. Machine messages move up as they wait, so low-priority work is not stuck forever.
+
+- Pause or resume a thread's queue
+- See waiting work across the whole project
+- Spot long waits and check delivery receipts
+
+The server enforces queue order, so it does not depend on which window is open.
+
+</td>
+</tr>
+</table>
+
+### Goals and decisions
+
+Goals record what "done" means, what blocks them, and whether you have accepted the outcome. The decision register keeps the choices that shaped the project, so they do not get lost in old chats.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/project-orchestration/goals.png" alt="Goals and blockers panel"></td>
+<td width="50%"><img src="docs/project-orchestration/decisions.png" alt="Decision register panel"></td>
+</tr>
+</table>
+
+A short project summary stays at the top of the dashboard. It keeps earlier revisions and can refresh after new orchestrator replies.
+
+### Project-wide permissions
+
+<table>
+<tr>
+<td width="50%"><img src="docs/project-orchestration/project-settings.png" alt="Project settings with a delegation limit and a default permission mode"></td>
+<td valign="top">
+
+Set the permission mode that new topics start with, and the most access delegated agents may ask for. An agent can never grant more access than it has.
+
+Need to rein things in? Lower the permissions of several running agents in one step under **Advanced**.
+
+</td>
+</tr>
+</table>
+
+### Projects home
+
+All your projects in one place, with search, favorites and compact tiles. Start a project from here, or open a quick thread that does not belong to one yet.
+
+![Projects home with a gallery of projects](docs/project-orchestration/projects-home.png)
+
+The sidebar puts projects first and adds a global inbox for questions from every project.
+
+### Also included, with less testing
+
+- **History import:** review existing threads in groups and sort them into project topics
+- **Work across devices:** keep one project identity across machines, compare branches, and approve clean fast-forwards. This has only been tested in simulations
+- **History & simulation lab:** try project states in development without running real agents
+
+## Try it
+
+There are no prebuilt downloads. You need [Vite+](https://viteplus.dev/guide/), which supplies the right Node version, and at least one supported coding agent that is installed and signed in.
+
+```sh
+git clone -c core.longpaths=true https://github.com/TheTwistyTie/project-orchestration.git
+cd project-orchestration
+vp i
+vp run dev
 ```
 
-On Windows, in PowerShell:
+1. Open the pairing URL printed in the terminal. The plain address will not sign in a new browser.
+2. Open a project to see its dashboard.
+3. To turn the feature on or off, go to **Settings → Labs → Project orchestration**. It is on in development and off by default in production builds.
 
-```powershell
-irm https://t3.codes/install.ps1 | iex
-```
+For the desktop app, run `vp run dev:desktop` instead. The [development guide](docs/operations/00_development.md) has more detail.
 
-To try it once without an install, run `npx t3@latest`.
+![Project orchestration settings in Labs](docs/project-orchestration/labs-settings.png)
 
-### Phone
+## Status and limits
 
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
+This is a personal, experimental project.
 
-### Sign in to an agent
+- Most testing used simulated agents, not long sessions with real providers
+- Work across several devices has not been proven on real machines
+- Web and desktop have the full feature. Mobile has only small supporting changes
+- Many new labels are in English only
+- The app itself still shows upstream names and icons. They belong to T3 Tools, Inc. and must be replaced before anyone distributes a build of this fork
 
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
+The screenshots and GIFs show the real interface with made-up project data. The upstream wordmark is hidden in them.
 
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
+## How this repository is organized
 
-## "Wait, what are you selling me?"
+- [`improvements`](https://github.com/TheTwistyTie/project-orchestration/tree/improvements) is the default branch and holds this fork's work
+- [`main`](https://github.com/TheTwistyTie/project-orchestration/tree/main) holds upstream's code without these changes
+- [See everything this fork changed](https://github.com/TheTwistyTie/project-orchestration/compare/main...improvements)
 
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
+## Credit and license
 
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
+Built on [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools, Inc. and its contributors. Their commit history is preserved here.
 
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Contributing
-
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
-
-## License
-
-The source code in this repository is licensed under the [MIT License](./LICENSE).
-
-## Trademarks and forks
-
-The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
-
-If you fork, redistribute, or build on T3 Code's source code:
-
-- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
-
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
-
-See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+The source code is available under the [MIT License](LICENSE), copyright (c) 2026 T3 Tools Inc. The license does not cover T3 Tools' names, logos or other branding. See the [trademark policy](TRADEMARK.md).
