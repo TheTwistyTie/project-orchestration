@@ -568,6 +568,19 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   proactivePanelsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  projectDashboardEnabled: Schema.optionalKey(Schema.Boolean),
+  projectSummaryAutoRefresh: Schema.optionalKey(Schema.Boolean),
+  projectTopicInherit: Schema.optionalKey(Schema.Boolean),
+  projectSummaryOverrides: Schema.optionalKey(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        automatic: Schema.optionalKey(Schema.Boolean),
+        provider: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+  projectSummaryProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   boringSidebarMultilineRows: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -1476,7 +1489,37 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+// Home identity is (the server that stores this record, homeProjectId).
+// Membership is a view preference and cannot delegate authority or transfer ownership.
+export const DashboardDirectory = Schema.Struct({
+  version: Schema.Literal(1),
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+  projects: Schema.Array(
+    Schema.Struct({
+      homeProjectId: ProjectId,
+      members: Schema.Array(Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId })),
+    }),
+  ),
+}).check(
+  Schema.makeFilter((directory) => {
+    const homes = new Set<string>();
+    const members = new Set<string>();
+    for (const project of directory.projects) {
+      if (homes.has(project.homeProjectId)) return "Duplicate project home";
+      homes.add(project.homeProjectId);
+      for (const m of project.members) {
+        const key = JSON.stringify([m.environmentId, m.projectId]);
+        if (members.has(key)) return "Workspace already assigned";
+        members.add(key);
+      }
+    }
+    return true;
+  }),
+);
+export type DashboardDirectory = typeof DashboardDirectory.Type;
+
 export const ServerSettings = Schema.Struct({
+  dashboardDirectory: Schema.optionalKey(DashboardDirectory),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2267,6 +2310,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  dashboardDirectory: Schema.optionalKey(DashboardDirectory),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(
@@ -2560,7 +2604,9 @@ export function requiredScopesForServerSettingsPatch(
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
+    ...(patch.dashboardDirectory || carriesProjectScripts(patch)
+      ? [AuthOrchestrationOperateScope]
+      : []),
   ];
 }
 

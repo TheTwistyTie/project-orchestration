@@ -141,6 +141,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadSnooze: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.forceStopThread`; hide Force stop where it is absent. */
   threadForceStop: Schema.optionalKey(Schema.Boolean),
+  permissionRevisions: Schema.optionalKey(Schema.Boolean),
   /** Sends `hostPressureUpdated` to config subscribers that ask for it. */
   hostPressure: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
@@ -251,6 +252,25 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),
   /** Server reads 16-bit PCM voice uploads; older servers read only Float32 and reject them. */
   voicePcm16: Schema.optionalKey(Schema.Boolean),
+  /** Offers workspace-scoped dashboard data. Does not grant permission to run agents. */
+  projectDashboard: Schema.optionalKey(Schema.Boolean),
+  projectOwnership: Schema.optionalKey(Schema.Boolean),
+  independentOrchestration: Schema.optionalKey(Schema.Boolean),
+  projectLiveSync: Schema.optionalKey(Schema.Boolean),
+  projectCoordinator: Schema.optionalKey(Schema.Boolean),
+  projectKnowledge: Schema.optionalKey(Schema.Boolean),
+  projectIndependent: Schema.optionalKey(Schema.Boolean),
+  projectTopics: Schema.optionalKey(Schema.Boolean),
+  projectJournal: Schema.optionalKey(Schema.Boolean),
+  projectExchanges: Schema.optionalKey(Schema.Boolean),
+  projectPlanning: Schema.optionalKey(Schema.Boolean),
+  projectQueue: Schema.optionalKey(Schema.Boolean),
+  projectSafety: Schema.optionalKey(Schema.Boolean),
+  projectDecisions: Schema.optionalKey(Schema.Boolean),
+  projectQuestions: Schema.optionalKey(Schema.Boolean),
+  projectPermissions: Schema.optionalKey(Schema.Boolean),
+  projectQueueControl: Schema.optionalKey(Schema.Boolean),
+  dashboardDirectory: Schema.optionalKey(Schema.Boolean),
   /**
    * The server config's flags of the same names. A server that names them here lets a client
    * load the shell snapshot before the socket opens, and answers its `resumeFrom`.

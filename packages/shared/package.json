@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./recipientQueue": "./src/recipientQueue.ts",
+    "./permissionTree": "./src/permissionTree.ts",
+    "./projectTopics": "./src/projectTopics.ts",
+    "./projectConversation": "./src/projectConversation.ts",
+    "./projectCoordinator": "./src/projectCoordinator.ts",
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {

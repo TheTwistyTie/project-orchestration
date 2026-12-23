@@ -599,7 +599,29 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+export const PermissionChangeRecord = Schema.Struct({
+  id: CommandId,
+  previous: RuntimeMode,
+  mode: RuntimeMode,
+  source: Schema.Literals(["explicit", "host"]),
+  actor: Schema.String,
+  device: Schema.String,
+  at: Schema.String,
+});
 export const OrchestrationV2AppThread = Schema.Struct({
+  queueControl: Schema.optionalKey(
+    Schema.Struct({ paused: Schema.Boolean, revision: NonNegativeInt }),
+  ),
+  permissionRevision: Schema.optionalKey(NonNegativeInt),
+  // Events retain the complete log. Limit the snapshot copied on subsequent thread mutations.
+  permissionHistory: Schema.optionalKey(Schema.Array(PermissionChangeRecord)),
+  // The old mode still describes the provider until the host observes settlement.
+  pendingRestriction: Schema.optional(
+    Schema.Struct({
+      ...PermissionChangeRecord.fields,
+      sessionIds: Schema.optional(Schema.Array(ProviderSessionId)),
+    }),
+  ),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -952,6 +974,7 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
+  permissionRevision: Schema.optionalKey(NonNegativeInt),
   id: RunId,
   threadId: ThreadId,
   ordinal: PositiveInt,
@@ -962,10 +985,33 @@ export const OrchestrationV2Run = Schema.Struct({
   rootNodeId: Schema.NullOr(NodeId),
   activeAttemptId: Schema.NullOr(RunAttemptId),
   status: OrchestrationV2RunStatus,
+  /** Host-assigned at enqueue for a registered coordinator project. Absent on legacy runs. */
+  inbox: Schema.optionalKey(
+    Schema.Struct({
+      priority: Schema.Literals([1, 2, 3, 4, 5, 6]),
+      reason: Schema.Literals([
+        "human",
+        "question",
+        "completion",
+        "message",
+        "notification",
+        "scheduled",
+        "maintenance",
+        "buffered",
+      ]),
+      acceptedAtMs: NonNegativeInt,
+      intervalMs: Schema.optionalKey(PositiveInt),
+      beforePrompt: Schema.optionalKey(Schema.Boolean),
+      manualTime: Schema.optionalKey(NonNegativeInt),
+      manualRank: Schema.optionalKey(PositiveInt),
+      sendNext: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
+  queueEditRevision: Schema.optionalKey(NonNegativeInt),
   steerWhenReadyRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1258,6 +1304,7 @@ export const OrchestrationV2CheckpointScope = Schema.Struct({
 export type OrchestrationV2CheckpointScope = typeof OrchestrationV2CheckpointScope.Type;
 
 export const OrchestrationV2ProviderSession = Schema.Struct({
+  shutdownConfirmed: Schema.optional(Schema.Boolean),
   id: ProviderSessionId,
   driver: ProviderDriverKind,
   providerInstanceId: ProviderInstanceId,
@@ -1582,6 +1629,10 @@ export function isQueuedProviderThreadPlaceholder(
 }
 
 export const OrchestrationV2RuntimeRequest = Schema.Struct({
+  deliveryStatus: Schema.optionalKey(
+    Schema.Literals(["pending", "sending", "delivered", "unconfirmed"]),
+  ),
+  decisionCommandId: Schema.optionalKey(CommandId),
   id: RuntimeRequestId,
   nodeId: NodeId,
   providerTurnId: Schema.NullOr(ProviderTurnId),
@@ -1722,7 +1773,21 @@ export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction
 export const OrchestrationV2MessageMediaSizes = Schema.Record(Schema.String, AssetImageDimensions);
 export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMediaSizes.Type;
 
+// Only trusted project routing assigns an audience. Absence denotes legacy history.
+export const ProjectMessageAudience = Schema.Union([
+  Schema.Struct({
+    audience: Schema.Literal("user"),
+    purpose: Schema.Literals(["conversation", "approval", "escalation", "requested-report"]),
+  }),
+  Schema.Struct({
+    audience: Schema.Literal("operational"),
+    purpose: Schema.Literals(["agent-exchange", "tool", "progress", "background-summary"]),
+  }),
+]);
+export type ProjectMessageAudience = typeof ProjectMessageAudience.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  projectAudience: Schema.optionalKey(ProjectMessageAudience),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2476,6 +2541,7 @@ const projectedTurnItemArray = <Row extends Schema.Top, Item extends Schema.Top>
   );
 
 export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
+  projectAudience: Schema.optionalKey(ProjectMessageAudience),
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
@@ -3555,6 +3621,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),
+    inheritTopicModeFrom: Schema.optionalKey(ThreadId),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
@@ -3741,6 +3808,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.metadata.update"),
+    queueControl: Schema.optionalKey(
+      Schema.Struct({ paused: Schema.Boolean, expectedRevision: NonNegativeInt }),
+    ),
     commandId: CommandId,
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
@@ -3853,6 +3923,8 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.runtime-mode.set"),
+    expectedRuntimeMode: Schema.optionalKey(RuntimeMode),
+    expectedPermissionRevision: Schema.optionalKey(NonNegativeInt),
     commandId: CommandId,
     threadId: ThreadId,
     runtimeMode: RuntimeMode,
@@ -4007,6 +4079,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),
+    expectedQueueEditRevision: Schema.optionalKey(NonNegativeInt),
     modelSelection: Schema.optional(ModelSelection),
     context: Schema.optional(OrchestrationMessageContext),
     commandId: CommandId,
@@ -4318,9 +4391,24 @@ const OrchestrationV2InternalCommand = Schema.Union([
     requestId: CommandId,
     message: TrimmedNonEmptyString,
   }),
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.delivery.begin"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    decisionCommandId: CommandId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.delivery.confirm"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    decisionCommandId: CommandId,
+  }),
   /** Delivering the answer to request `requestId` failed on its last attempt. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
+    decisionCommandId: Schema.optionalKey(CommandId),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -4690,6 +4778,8 @@ export type OrchestrationV2GetWorktreeThreadIdsInput =
  * keys only to servers that advertise `shellOlderSettled`.
  */
 export const OrchestrationV2SearchThreadsInput = Schema.Struct({
+  /** Explicit, bounded archive lookup for dashboard clients. Never changes the default search index. */
+  includeArchived: Schema.optionalKey(Schema.Boolean),
   ...OrchestrationSearchThreadsInput.fields,
   olderSettledBefore: Schema.optionalKey(IsoDateTime),
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
@@ -4957,6 +5047,7 @@ export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStream
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
   {
+    rejected: Schema.optionalKey(Schema.Boolean),
     commandId: CommandId,
     commandType: Schema.String,
     message: Schema.String,
@@ -4968,6 +5059,7 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
 export class OrchestrationV2GetThreadProjectionError extends Schema.TaggedError<OrchestrationV2GetThreadProjectionError>()(
   "OrchestrationV2GetThreadProjectionError",
   {
+    threadMissing: Schema.optionalKey(Schema.Boolean),
     threadId: ThreadId,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),

@@ -245,6 +245,19 @@ export function fromRunner(
   });
 
   return {
+    generateProjectSummary: (input) =>
+      run({
+        ...input,
+        operation: "generateProjectSummary",
+        responseTimeout: "45 seconds",
+        outputSchema: Schema.Struct({
+          summary: Schema.String,
+          direction: Schema.String,
+          decisions: Schema.String,
+          questions: Schema.String,
+          plan: Schema.String,
+        }),
+      }),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

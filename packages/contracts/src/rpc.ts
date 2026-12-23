@@ -1,4 +1,26 @@
 import {
+  ProjectJournalRequest,
+  JournalPage,
+  ProjectExchangeRequest,
+  ProjectExchanges,
+  ProjectQueueSnapshot,
+  ProjectSafetyRequest,
+  ProjectSafetyResult,
+  ProjectPermissionRequest,
+  ProjectPermissionRows,
+} from "./projectJournal.ts";
+import {
+  ProjectOwnership,
+  ProjectIndependent,
+  ProjectIndependentResult,
+  ProjectKnowledgeRefresh,
+  ProjectPlanRequest,
+  ProjectCoordinatorSetup,
+  ProjectOwnershipChange,
+  ProjectOwnershipRead,
+  ProjectOwnershipError,
+} from "./projectOwnership.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -674,6 +696,18 @@ export const WS_METHODS = {
   peerLinksThreadItem: "peerLinks.threadItem",
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
+  subscribeProjectOwnership: "server.subscribeProjectOwnership",
+  projectOwnershipRead: "server.projectOwnershipRead",
+  projectJournal: "server.projectJournal",
+  projectExchanges: "server.projectExchanges",
+  projectQueue: "server.projectQueue",
+  projectSafety: "server.projectSafety",
+  projectPermissions: "server.projectPermissions",
+  projectIndependent: "server.projectIndependent",
+  projectKnowledgeRefresh: "server.projectKnowledgeRefresh",
+  projectPlan: "server.projectPlan",
+  projectCoordinatorSetup: "server.projectCoordinatorSetup",
+  projectOwnershipChange: "server.projectOwnershipChange",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1182,6 +1216,67 @@ const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, 
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsSubscribeProjectOwnershipRpc = Rpc.make(WS_METHODS.subscribeProjectOwnership, {
+  payload: ProjectOwnershipRead,
+  success: Schema.NullOr(ProjectOwnership),
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+const WsProjectOwnershipReadRpc = Rpc.make(WS_METHODS.projectOwnershipRead, {
+  payload: ProjectOwnershipRead,
+  success: Schema.NullOr(ProjectOwnership),
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectIndependentRpc = Rpc.make(WS_METHODS.projectIndependent, {
+  payload: ProjectIndependent,
+  success: ProjectIndependentResult,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectKnowledgeRefreshRpc = Rpc.make(WS_METHODS.projectKnowledgeRefresh, {
+  payload: ProjectKnowledgeRefresh,
+  success: ProjectOwnership,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectPlanRpc = Rpc.make(WS_METHODS.projectPlan, {
+  payload: ProjectPlanRequest,
+  success: ProjectOwnership,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectCoordinatorSetupRpc = Rpc.make(WS_METHODS.projectCoordinatorSetup, {
+  payload: ProjectCoordinatorSetup,
+  success: ProjectOwnership,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectPermissionsRpc = Rpc.make(WS_METHODS.projectPermissions, {
+  payload: ProjectPermissionRequest,
+  success: ProjectPermissionRows,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectSafetyRpc = Rpc.make(WS_METHODS.projectSafety, {
+  payload: ProjectSafetyRequest,
+  success: ProjectSafetyResult,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectQueueRpc = Rpc.make(WS_METHODS.projectQueue, {
+  payload: ProjectPermissionRequest,
+  success: ProjectQueueSnapshot,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectExchangesRpc = Rpc.make(WS_METHODS.projectExchanges, {
+  payload: ProjectExchangeRequest,
+  success: ProjectExchanges,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectJournalRpc = Rpc.make(WS_METHODS.projectJournal, {
+  payload: ProjectJournalRequest,
+  success: JournalPage,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
+const WsProjectOwnershipChangeRpc = Rpc.make(WS_METHODS.projectOwnershipChange, {
+  payload: ProjectOwnershipChange,
+  success: ProjectOwnership,
+  error: Schema.Union([ProjectOwnershipError, EnvironmentAuthorizationError]),
+});
 // No in-tree caller; installed Swift TestFlight builds still request it.
 const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
   payload: Schema.Struct({}),
@@ -2823,6 +2918,18 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRunStorageCleanupRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
+  WsSubscribeProjectOwnershipRpc,
+  WsProjectOwnershipReadRpc,
+  WsProjectIndependentRpc,
+  WsProjectKnowledgeRefreshRpc,
+  WsProjectPlanRpc,
+  WsProjectCoordinatorSetupRpc,
+  WsProjectOwnershipChangeRpc,
+  WsProjectJournalRpc,
+  WsProjectExchangesRpc,
+  WsProjectQueueRpc,
+  WsProjectSafetyRpc,
+  WsProjectPermissionsRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
