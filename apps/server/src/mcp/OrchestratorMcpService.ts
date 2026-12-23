@@ -1,3 +1,4 @@
+import { projectSupervisor } from "../project/TopicDelivery.ts";
 import {
   coordinatorTopics,
   type TopicInput,
@@ -1623,6 +1624,13 @@ function threadListRowsWithinBudget(
 const make = Effect.gen(function* () {
   const projectSql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const folders = yield* Effect.serviceOption(ManagedProjectFolders);
+  const supervising = Effect.fn("mcp.supervising")(function* (project: ProjectId, id: ThreadId) {
+    if (Option.isNone(projectSql)) return false;
+    const policy = yield* projectPolicy(projectSql.value, project).pipe(
+      Effect.mapError(() => failure("invalid_request", "Cannot verify project routing.")),
+    );
+    return projectSupervisor(policy, id);
+  });
   const guard = Effect.fn("mcp.projectAdmission")(function* (
     project: ProjectId,
     thread: ThreadId,
@@ -3464,6 +3472,8 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      const waitForTask =
+        input.mode === "wait" && !(yield* supervising(parent.thread.projectId, parent.thread.id));
       const inherited = input.runtimeMode === undefined || input.runtimeMode === "inherit";
       const policy =
         inherited && Option.isSome(projectSql) && !isRetryOfAcceptedDelegation
@@ -3590,7 +3600,7 @@ const make = Effect.gen(function* () {
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
+              completionWake: waitForTask ? "settled_only" : "always",
             })
             .pipe(
               Effect.mapError((error) =>
@@ -3638,7 +3648,7 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait"
+          return yield* waitForTask
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
         }),
@@ -4348,7 +4358,12 @@ const make = Effect.gen(function* () {
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
-      const mode = input.mode ?? "auto";
+      const projectSend =
+        parent &&
+        parent.thread.id !== target.thread.id &&
+        parent.thread.projectId === target.thread.projectId &&
+        (yield* supervising(parent.thread.projectId, parent.thread.id));
+      const mode = projectSend ? "queue" : (input.mode ?? "auto");
       const key = yield* requestKey(input.clientRequestId);
       const questionKey =
         input.projectQuestion && parent
@@ -4484,6 +4499,15 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      if (
+        parent &&
+        parent.thread.id !== target.thread.id &&
+        (yield* supervising(parent.thread.projectId, parent.thread.id))
+      )
+        return yield* failure(
+          "invalid_request",
+          "Project agents work asynchronously. End this turn now. Do not wait or poll. Assigned topics report back through the queue.",
+        );
       // Older linked peers send 50 s wait slices and treat invalid_request as terminal.
       const timeoutMs =
         scope.client?.linked === true

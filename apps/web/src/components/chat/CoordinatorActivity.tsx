@@ -10,6 +10,7 @@ import { T, useGT } from "gt-react";
 import type { ActivityGroup } from "../../projectConversation";
 
 export const DashboardSlots = createContext<{
+  approvals: readonly { thread: ScopedThreadRef; title: string }[];
   queue: HTMLDivElement | null;
   activity: HTMLDivElement | null;
 } | null>(null);

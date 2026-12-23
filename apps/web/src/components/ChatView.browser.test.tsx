@@ -1950,6 +1950,103 @@ it("dashboard input follows the active editor across dock changes", async () => 
   expect(dispatchedCommands().some((cmd) => cmd.type === "thread.create")).toBe(false);
 });
 
+it("dashboard mirrors a topic approval without blocking the direct composer", async () => {
+  // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:decisions", 1),
+    permissionHistory: [
+      {
+        id: CommandId.make("previous-choice"),
+        at: "2026-01-01T00:00:00.000Z",
+        mode: "approval-required",
+        previous: "auto",
+        source: "explicit",
+        actor: "Test user",
+        device: "Test desktop",
+      },
+    ] as const,
+    runtimeMode: "approval-required" as const,
+  };
+  const topic = {
+    ...threadWithHistory("Landscape", 1),
+    title: "Landscape renderer",
+    runtimeRequests: [
+      {
+        id: RuntimeRequestId.make("pending-command"),
+        nodeId: NodeId.make("node"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("session") },
+        createdAt: DateTime.makeUnsafe(0),
+        resolvedAt: null,
+      },
+    ] as const,
+  };
+
+  using _environment = installFakeEnvironment([coordinator, topic], {
+    projectDashboard: true,
+    acceptCommands: true,
+    holdCommand: (cmd) => cmd.type === "runtime-request.respond",
+  });
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      topics: {
+        version: 1,
+        journal: [],
+        undo: null,
+        rows: [
+          {
+            id: topic.id,
+            kind: "persistent",
+            priority: 2,
+            parent: null,
+            supervisor: coordinator.id,
+            references: [],
+            dependsOn: [],
+          },
+        ],
+      },
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  const card = page.getByRole("region", { name: /Approval from Landscape renderer · / });
+  await expect.element(card).toBeVisible();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().filter((cmd) => cmd.type === "runtime-request.respond")).toEqual([
+      expect.objectContaining({ threadId: topic.id }),
+    ]),
+  );
+  await rejectPendingCommand("Host rejected");
+  await expect.element(card.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
+});
 it("dashboard approvals share pending decisions and recover after host rejection", async () => {
   // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
   const { default: styles } = await import("~/index.css?inline");

@@ -20738,6 +20738,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
       if (awaitingCapture) yield* reactAfterFailedCapture(stored);
       if (terminal && !awaitingCapture) {
+        yield* projectionStore.topicNotice(run).pipe(
+          Effect.flatMap((notice) => (notice ? dispatchWithReceipt(notice) : Effect.void)),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not queue project topic report", { threadId, cause }),
+          ),
+        );
         if (run.restartContinuationOfRunId !== undefined) {
           // Before the parent hears of the failure: a pending continuation keeps the task open.
           const retries =

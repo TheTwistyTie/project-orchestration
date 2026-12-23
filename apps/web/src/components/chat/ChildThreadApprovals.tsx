@@ -19,7 +19,11 @@ import {
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  childThreadApprovalsAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
@@ -117,21 +121,44 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   );
 }
 
-export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef | null }) {
+type Topic = Pick<ChildThreadApproval, "thread" | "title">;
+function TopicApprovals({ topic }: { topic: Topic }) {
+  const pending = useAtomValue(environmentThreadDetails.pendingRequestsAtom(topic.thread));
+  return (
+    pending?.approvals.map((approval) => (
+      <ChildApproval key={approval.requestId} entry={{ ...topic, approval }} />
+    )) ?? null
+  );
+}
+export function ChildThreadApprovals({
+  threadRef,
+  topics = [],
+}: {
+  threadRef: ScopedThreadRef | null;
+  topics?: readonly Topic[];
+}) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  if (approvals.length === 0) return null;
+  if (approvals.length === 0 && topics.length === 0) return null;
   return (
     <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
-      {approvals.map((entry) => (
-        <ChildApproval
-          key={JSON.stringify([
-            entry.thread.environmentId,
-            entry.thread.threadId,
-            entry.approval.requestId,
-          ])}
-          entry={entry}
-        />
+      {topics.map((topic) => (
+        <TopicApprovals key={scopedThreadKey(topic.thread)} topic={topic} />
       ))}
+      {approvals
+        .filter(
+          (entry) =>
+            !topics.some((t) => scopedThreadKey(t.thread) === scopedThreadKey(entry.thread)),
+        )
+        .map((entry) => (
+          <ChildApproval
+            key={JSON.stringify([
+              entry.thread.environmentId,
+              entry.thread.threadId,
+              entry.approval.requestId,
+            ])}
+            entry={entry}
+          />
+        ))}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { topicNotice, type TopicNotice } from "../project/TopicDelivery.ts";
 import { coordinatorContext } from "../project/CoordinatorContext.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
@@ -941,6 +942,9 @@ export interface ProjectionStoreV2Shape {
     mode: string,
     checkout?: { branch: string | null; worktreePath: string | null },
   ) => Effect.Effect<string, ProjectionStoreV2Error>;
+  readonly topicNotice: (
+    run: OrchestrationV2Run,
+  ) => Effect.Effect<TopicNotice | undefined, ProjectionStoreV2Error>;
   readonly projectInboxInterval: (
     projectId: ProjectId,
     threadId: ThreadId,
@@ -14122,6 +14126,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       coordinatorContext: (projectId, threadId, mode, checkout) =>
         coordinatorContext(sql, projectId, threadId, mode, checkout).pipe(
           Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
+      topicNotice: (run) =>
+        topicNotice(sql, run).pipe(
+          Effect.mapError(
+            (cause) => new ProjectionStoreReadError({ threadId: run.threadId, cause }),
+          ),
         ),
       projectInboxInterval: Effect.fn("ProjectionStore.projectInboxInterval")(
         (projectId: ProjectId, threadId: ThreadId) =>

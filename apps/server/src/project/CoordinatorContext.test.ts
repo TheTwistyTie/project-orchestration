@@ -1,3 +1,5 @@
+import { topicNotice, projectSupervisor } from "./TopicDelivery.ts";
+import { RunId, MessageId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -67,4 +69,42 @@ it.effect("limits context to a ready owner and open questions addressed to it", 
     yield* sql`UPDATE project_ownership SET record=json_set(record,'$.pending','other')`;
     assert.equal(yield* load, "");
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "queues only assigned topic results for the current supervisor with a stable receipt",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`CREATE TABLE project_ownership(logical_id TEXT,record TEXT)`;
+      yield* sql`CREATE TABLE project_ownership_members(logical_id TEXT,project_id TEXT)`;
+      yield* sql`CREATE TABLE project_questions(logical_id TEXT,message_id TEXT,record TEXT,open INTEGER,sequence INTEGER)`;
+      yield* sql`INSERT INTO project_ownership_members VALUES('a','p'),('a','other')`;
+      yield* sql`INSERT INTO project_ownership VALUES('a','{"logicalId":"a","version":1,"registry":"host","home":"p","owner":"p","members":["p","other"],"pending":null,"revision":1,"coordinator":{"threadId":"primary","projectId":"p","modelSelection":{"instanceId":"codex","model":"model"},"runtimeMode":"approval-required","automaticSummary":true,"ready":true}}')`;
+
+      yield* sql`UPDATE project_ownership SET record=json_set(record,'$.topics',json('{"version":1,"journal":[],"undo":null,"rows":[{"id":"child","kind":"persistent","parent":null,"supervisor":"primary","priority":2,"references":[],"dependsOn":[]}]}'))`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT, project_id TEXT, payload_json TEXT)`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('child','p','{}'),('primary','p','{}')`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_turn_items(thread_id TEXT,run_id TEXT,type TEXT,payload_json TEXT)`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items VALUES('child','r','user_message','{"messageId":"m","senderThreadId":"primary"}')`;
+      const run = {
+        threadId: ThreadId.make("child"),
+        id: RunId.make("r"),
+        userMessageId: MessageId.make("m"),
+        status: "completed" as const,
+      };
+      const notice = yield* topicNotice(sql, run);
+      assert.equal(notice?.threadId, "primary");
+      assert.equal(notice?.dispatchMode?.type, "queue_after_active");
+      assert.equal(notice?.commandId, (yield* topicNotice(sql, run))?.commandId);
+      assert.isUndefined(yield* topicNotice(sql, { ...run, status: "running" }));
+      assert.include(
+        yield* coordinatorContext(sql, ProjectId.make("p"), run.threadId, "approval-required"),
+        "projectQuestion true",
+      );
+      assert.isFalse(projectSupervisor(undefined, run.threadId));
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json='{"messageId":"m","senderThreadId":"unrelated"}'`;
+      assert.isUndefined(yield* topicNotice(sql, run));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

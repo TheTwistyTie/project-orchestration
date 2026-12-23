@@ -1991,14 +1991,15 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const brief =
-        isCoordinatorCandidate(projection.thread.id) &&
+        (providerMessage.senderThreadId
+          ? !isCoordinatorCandidate(projection.thread.id)
+          : isCoordinatorCandidate(projection.thread.id)) &&
         !projection.thread.guestShare &&
         !goalCommand &&
         !isProviderCommand(providerMessage) &&
         !compactionMessageIds().has(run.userMessageId) &&
         (!manualResume || unsentResumeMessage !== undefined) &&
         eligibleReply(providerMessage) &&
-        !providerMessage.senderThreadId &&
         !providerMessage.linkedSender
           ? yield* projectionStore
               .coordinatorContext(

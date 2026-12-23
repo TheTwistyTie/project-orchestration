@@ -633,7 +633,33 @@ function Dashboard() {
                 {online &&
                 config?.environment.capabilities.projectCoordinator &&
                 readable.has(member.environmentId) ? (
-                  <DashboardSlots.Provider value={{ queue: queueSlot, activity: activitySlot }}>
+                  <DashboardSlots.Provider
+                    value={{
+                      queue: queueSlot,
+                      activity: activitySlot,
+                      approvals:
+                        coordinating &&
+                        organized &&
+                        organized.owner === member.id &&
+                        online &&
+                        operate
+                          ? allThreads
+                              .filter(
+                                (t) =>
+                                  t.environmentId === member.environmentId &&
+                                  t.projectId === member.id &&
+                                  t.hasPendingApprovals &&
+                                  t.id !== organized.coordinator?.threadId &&
+                                  organized.topics?.rows.some((row) => row.id === t.id),
+                              )
+                              .map((t) => ({
+                                thread: scopeThreadRef(t.environmentId, t.id),
+                                title:
+                                  t.title + " · " + (devices.get(t.environmentId) ?? selected.host),
+                              }))
+                          : [],
+                    }}
+                  >
                     <ProjectCoordinatorChat
                       key={workspaceKey(member.environmentId, member.id)}
                       workspace={selected}
