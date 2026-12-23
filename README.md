@@ -1,15 +1,21 @@
-# Project Orchestration
+# Horizon Studio
 
 **One project, one orchestrator, and a clear view of every agent working for you.**
 
 > [!IMPORTANT]
 > **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-This fork adds a project layer on top of individual agent threads. You talk to one orchestrator. It turns the conversation into a plan, you approve the plan once, and it runs the work as separate topics while you watch from a dashboard.
+[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.1) · [Build Horizon Studio](horizon/README.md)
+
+**Before trying the beta** — Windows is unsigned. The Mac app is ad hoc signed and has no Apple notarization. Start with a disposable project and review the Auto permission default before sending your first message.
+
+Horizon Studio adds a project layer on top of individual agent threads. You talk to one orchestrator. It turns the conversation into a plan, you approve the plan once, and it runs the work as separate topics while you watch from a dashboard.
 
 This page covers only what this fork adds. It is experimental: see [status and limits](#status-and-limits) before relying on it.
 
-![A real project: the orchestrator chat on the left, ten planned topics in the middle, and the working topic open on the right](docs/project-orchestration/dashboard.png)
+![Horizon Studio showing a two-section plan ready for approval in a sample project](docs/project-orchestration/horizon-review.png)
+
+*The plan above uses sample data. The topic walkthroughs below show the earlier development build.*
 
 **Jump to:** [One plan, one approval](#one-plan-one-approval) · [Topics](#topics-that-know-what-they-depend-on) · [Dashboard views](#dashboard-views) · [Goals](#goals-and-blockers) · [Delegation](#delegation-and-worker-limits) · [Agents](#agent-configuration) · [Project knowledge](#project-knowledge) · [Projects home](#projects-home) · [Try it](#try-it)
 
@@ -158,7 +164,7 @@ vp run dev
 2. Open a project and tell the orchestrator what you want to build.
 3. Before you approve a plan, open **More → Delegation & worker limits** and choose Supervised or Autonomous. With delegation off, topics are created but no agent starts on them.
 
-The feature is on in development and off by default in production builds. Change that under **Settings → Labs → Project orchestration**.
+Project orchestration is enabled in the Horizon Studio prerelease. Other builds may default to the standard interface. Change that under **Settings → Labs → Project orchestration**.
 
 For the desktop app, run `vp run dev:desktop` instead. The [development guide](docs/operations/00_development.md) has more detail.
 
@@ -171,7 +177,6 @@ This is a personal, experimental project.
 - Work across several devices has not been proven on real machines
 - Web and desktop have the full feature. Mobile has only small supporting changes
 - Many new labels are in English only
-- The app itself still shows upstream names and icons. They belong to T3 Tools, Inc. and must be replaced before anyone distributes a build of this fork
 
 **About the images:** all of them are captures of the running app with real agents. "Mountain Valley" is a real project being built with this fork, using autonomous delegation and four workers. "Harbor Lights" and the other tiles are a small demo. Images are cropped to leave out the upstream wordmark, waiting time is cut from the GIFs, and one local file path is covered.
 
