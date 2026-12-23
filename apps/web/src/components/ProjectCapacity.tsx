@@ -1,3 +1,4 @@
+import { effectiveWorkerLimit } from "@t3tools/shared/projectCoordinator";
 import type { ProjectOwnership, ProjectQueueSnapshot } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
@@ -65,7 +66,8 @@ export function ProjectCapacity({
   const change = useAtomCommand(serverEnvironment.projectPlan, { reportFailure: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const { agents = "off", limit = 4, manual = false } = state.capacity ?? {};
+  const limit = effectiveWorkerLimit(state);
+  const { agents = "off", manual = false } = state.capacity ?? {};
   const locked = !writable || busy;
   async function update(next: Pick<Policy, "agents" | "limit" | "contextBudget" | "manual">) {
     setBusy(true);
@@ -164,7 +166,7 @@ export function ProjectCapacity({
               void update({
                 agents: role === "manual" ? "off" : role,
                 manual: role === "manual",
-                limit,
+                limit: state.capacity?.limit ?? 4,
               });
           }}
         >
@@ -191,7 +193,7 @@ export function ProjectCapacity({
             <ToggleGroup
               aria-label={gt`Worker limit for new assignments`}
               disabled={locked}
-              value={[String(limit)]}
+              value={[String(state.capacity?.limit ?? 4)]}
               onValueChange={(next) => {
                 const n = limits.find((value) => String(value) === next[0]);
                 if (n !== undefined) void update({ agents, limit: n });
@@ -227,7 +229,8 @@ export function ProjectCapacity({
                   value={[String(state.capacity?.contextBudget ?? 12000)]}
                   onValueChange={(next) => {
                     const contextBudget = budgets.find((value) => String(value) === next[0]);
-                    if (contextBudget) void update({ limit, agents, contextBudget });
+                    if (contextBudget)
+                      void update({ limit: state.capacity?.limit ?? 4, agents, contextBudget });
                   }}
                 >
                   {budgets.map((n) => (

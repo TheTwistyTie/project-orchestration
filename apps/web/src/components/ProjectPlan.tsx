@@ -1,12 +1,288 @@
-import { type ProjectOwnership, type ProjectPlanRequest, type ThreadId } from "@t3tools/contracts";
-import { useRef, useState } from "react";
-import { runtimeModeConfig } from "./chat/runtimeModeConfig";
+import {
+  type ProjectOwnership,
+  type ProjectPlan,
+  type ProjectPlanRequest,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages } from "gt-react";
+import { ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
+import { cn } from "../lib/utils";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
+import { runtimeModeConfig } from "./chat/runtimeModeConfig";
+import { PaneEmpty, PaneError, PaneFacts, PaneStack, useRecordedTime } from "./ProjectPane";
+import { Alert, AlertDescription } from "./ui/alert";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
+
+type PlanStage = "proposed" | "unconfirmed" | "approved" | "created" | "reserved" | "submitted";
+
+function planStage(plan: ProjectPlan): PlanStage {
+  if (plan.status !== "created" || !plan.assignment) return plan.status;
+  return plan.assignment.attempted ? "unconfirmed" : "reserved";
+}
+
+// Whatever waits on a person comes first, and finished plans sink.
+const stageOrder: Record<PlanStage, number> = {
+  proposed: 0,
+  unconfirmed: 1,
+  approved: 2,
+  created: 2,
+  reserved: 2,
+  submitted: 3,
+};
+
+/** The first sentence that says something the title does not. */
+function planBlurb({ title, objective }: ProjectPlan) {
+  const lines = objective
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .map((line) =>
+      line
+        .replace(/^\s*(?:>|[-*+]|\d+[.)])\s+/, "")
+        .replace(/\*\*|`/g, "")
+        .trim(),
+    )
+    .filter(Boolean);
+  const line =
+    lines.find((text) => !text.endsWith(":") && text !== title) ?? lines[0] ?? objective.trim();
+  return /^.{24,}?[.!?](?=\s+\p{Lu})/u.exec(line)?.[0] ?? line;
+}
+
+function PlanItem({
+  plan,
+  state,
+  titles,
+  label,
+  busy,
+  error,
+  submit,
+  open,
+}: {
+  plan: ProjectPlan;
+  state: ProjectOwnership;
+  titles: ReadonlyMap<ThreadId, { title: string }>;
+  label: string;
+  busy: boolean;
+  error: string | undefined;
+  submit: (operation: ProjectPlanRequest["operation"]) => void;
+  open: (id: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const recorded = useRecordedTime();
+  const [expanded, expand] = useState(plan.status === "proposed");
+  const { id, assignment, brief } = plan;
+  const stage = planStage(plan);
+  const status = {
+    proposed: { variant: "warning", text: gt`Needs approval` },
+    unconfirmed: { variant: "warning", text: gt`Delivery unconfirmed` },
+    approved: { variant: "info", text: gt`Approved` },
+    created: { variant: "info", text: gt`Topic created` },
+    reserved: { variant: "info", text: gt`Worker reserved` },
+    submitted: { variant: "success", text: gt`Submitted` },
+  } as const;
+  const hints: Partial<Record<PlanStage, string>> = {
+    proposed:
+      state.capacity?.manual || plan.brief
+        ? gt`Create this topic manually after approval.`
+        : gt`Approval lets the orchestrator create this topic and schedule work when prerequisites are met.`,
+    approved:
+      state.capacity?.manual || plan.brief
+        ? gt`Create the topic before starting work.`
+        : gt`The orchestrator handles scheduling. Retry only if notification failed.`,
+    created: gt`Discarding removes the plan only. The topic stays.`,
+    unconfirmed: gt`Check the topic before retrying. A retry reuses this assignment, and only sends it if no receipt exists.`,
+  };
+  const preference =
+    stage === "proposed" || stage === "approved"
+      ? state.permissionDefaults?.initial
+      : plan.initialMode;
+  const mode =
+    preference === "inherit"
+      ? gt`Inherit from parent`
+      : messages(runtimeModeConfig[preference ?? "approval-required"].label);
+  const signed = (entry: { actor: string; at: string } | undefined) =>
+    entry && `${recorded(entry.at)} · ${entry.actor}`;
+  const act = (
+    type: "approve" | "discard" | "create" | "reserve" | "releaseSlot" | "cancelStart",
+    text: ReactNode,
+    variant: "default" | "outline" | "ghost-destructive",
+  ) => (
+    <Button size="xs" variant={variant} disabled={busy} onClick={() => submit({ type, id })}>
+      {text}
+    </Button>
+  );
+  const start = () =>
+    submit({
+      type: "submit",
+      id,
+      ...(plan.dependsOn?.length ? { prerequisitesAccepted: true as const } : {}),
+    });
+
+  return (
+    <li className="py-1">
+      <Collapsible open={expanded} onOpenChange={expand}>
+        <CollapsibleTrigger className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-2 rounded-md px-2 py-2 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+          <ChevronRightIcon
+            aria-hidden
+            className={cn(
+              "mt-0.75 size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
+              expanded && "rotate-90",
+            )}
+          />
+          <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+              <span className="min-w-0 grow basis-40 text-sm leading-5 font-medium wrap-anywhere">
+                {plan.title}
+              </span>
+              <Badge variant={status[stage].variant}>{status[stage].text}</Badge>
+            </span>
+            {!expanded && (
+              <span className="line-clamp-2 text-xs leading-normal text-muted-foreground wrap-anywhere">
+                {planBlurb(plan)}
+              </span>
+            )}
+          </span>
+        </CollapsibleTrigger>
+        <CollapsiblePanel animate={false}>
+          <div className="grid gap-3 pt-0.5 pb-3 pl-5.5">
+            <p className="max-w-prose text-xs leading-relaxed whitespace-pre-wrap text-foreground/85 wrap-anywhere">
+              {plan.objective}
+            </p>
+            <PaneFacts
+              facts={[
+                [
+                  gt`Type`,
+                  `${plan.kind === "persistent" ? gt`Persistent topic` : gt`Task`} · P${plan.priority}`,
+                ],
+                [
+                  gt`Prerequisites`,
+                  plan.dependsOn
+                    ?.map(
+                      (dependency) =>
+                        titles.get(dependency)?.title ??
+                        state.plans?.find((other) => other.id === dependency)?.title ??
+                        dependency,
+                    )
+                    .join(", "),
+                ],
+                [gt`Host`, label],
+                [gt`Model`, `${plan.modelSelection.instanceId} / ${plan.modelSelection.model}`],
+                [gt`Model choice`, plan.modelReason],
+                [gt`Permissions`, mode],
+                [
+                  gt`Shares`,
+                  brief && (
+                    <>
+                      <T>The first direct prompt and its attachments</T>
+                      {brief.preview && (
+                        <span className="block text-muted-foreground">{brief.preview}</span>
+                      )}
+                      {brief.names.length > 0 && (
+                        <span className="block text-muted-foreground">
+                          {brief.names.join(", ")}
+                        </span>
+                      )}
+                      <code className="block text-muted-foreground">
+                        {brief.id} · {brief.digest.slice(0, 10)}
+                      </code>
+                    </>
+                  ),
+                ],
+                [gt`Approved`, signed(plan.approval)],
+                [gt`Reserved`, signed(assignment)],
+                [gt`Submitted`, signed(plan.submission)],
+                [gt`Assignment`, assignment && <code>{assignment.command}</code>],
+              ]}
+            />
+            {hints[stage] && (
+              <p className="max-w-prose text-xs leading-normal text-pretty text-muted-foreground">
+                {hints[stage]}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {stage === "proposed" && (
+                <>
+                  {plan.brief || state.capacity?.manual
+                    ? act("approve", <T>Approve plan</T>, "default")
+                    : state.agentSettings?.individualApprovals && (
+                        <Button
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => submit({ type: "approveSet", ids: [id] })}
+                        >
+                          <T>Approve topic</T>
+                        </Button>
+                      )}
+                  {act("discard", <T>Discard</T>, "ghost-destructive")}
+                </>
+              )}
+              {stage === "approved" && (
+                <>
+                  {!state.capacity?.manual && !plan.brief && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => submit({ type: "notifyApproval", id })}
+                    >
+                      <T>Retry notification</T>
+                    </Button>
+                  )}
+                  {act("create", <T>Create topic</T>, "default")}
+                  {act("discard", <T>Discard plan</T>, "ghost-destructive")}
+                </>
+              )}
+              {stage === "created" && act("reserve", <T>Reserve worker</T>, "default")}
+              {stage === "reserved" && (
+                <Button size="xs" disabled={busy} onClick={start}>
+                  {plan.dependsOn?.length ? (
+                    <T>Confirm prerequisites met and start</T>
+                  ) : (
+                    <T>Start task</T>
+                  )}
+                </Button>
+              )}
+              {stage !== "proposed" && stage !== "approved" && (
+                <Button
+                  size="xs"
+                  variant={stage === "unconfirmed" ? "default" : "outline"}
+                  onClick={() => open(id)}
+                >
+                  <T>Open topic</T>
+                </Button>
+              )}
+              {stage === "unconfirmed" && (
+                <>
+                  <Button size="xs" variant="outline" disabled={busy} onClick={start}>
+                    <T>Check receipt, retry if missing</T>
+                  </Button>
+                  {act("cancelStart", <T>Cancel if undelivered</T>, "ghost-destructive")}
+                  {act("releaseSlot", <T>Release rejected slot</T>, "ghost-destructive")}
+                </>
+              )}
+              {stage === "created" && act("discard", <T>Discard plan</T>, "ghost-destructive")}
+              {stage === "reserved" &&
+                act("releaseSlot", <T>Release unused slot</T>, "ghost-destructive")}
+            </div>
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
+      {error && (
+        <div className="pb-2 pl-5.5">
+          <PaneError>{error}</PaneError>
+        </div>
+      )}
+    </li>
+  );
+}
+
 export function ProjectPlanPanel({
+  review = false,
   state,
   titles,
   label,
@@ -16,29 +292,23 @@ export function ProjectPlanPanel({
   state: ProjectOwnership;
   titles: ReadonlyMap<ThreadId, { title: string }>;
   label: string;
+  review?: boolean;
   /** Some assignments have no receipt, or were refused and still hold a slot. */
   unverified: boolean;
   open: (id: ThreadId) => void;
 }) {
   const gt = useGT();
-  const messages = useMessages();
-  const [title, setTitle] = useState("");
-  const [objective, setObjective] = useState("");
-  const [priority, setPriority] = useState<2 | 3 | 4 | 5>(3);
-  const [dependencies, setDependencies] = useState<ThreadId[]>([]);
-  const [includeBrief, share] = useState(false);
-  const [persistent, setPersistent] = useState(false);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ id: ThreadId; message: string } | null>(null);
   const change = useAtomCommand(serverEnvironment.projectPlan, { reportFailure: false });
-  async function submit(operation: ProjectPlanRequest["operation"]) {
+  async function submit(id: ThreadId, operation: ProjectPlanRequest["operation"]) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
-    setError("");
+    setFailure(null);
     try {
-      const r = await change({
+      const result = await change({
         environmentId: state.registry,
         input: {
           registry: state.registry,
@@ -48,286 +318,157 @@ export function ProjectPlanPanel({
           operation,
         },
       });
-      if (r._tag === "Failure") throw squashAtomCommandFailure(r);
-      if (operation.type === "propose") {
-        setDependencies([]);
-        share(false);
-        setObjective("");
-        setTitle("");
-      }
-      if (operation.type === "create") open(operation.id);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : gt`Refresh the project to check the plan.`);
+      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+      if (operation.type === "create") open(id);
+    } catch (cause) {
+      setFailure({
+        id,
+        message:
+          cause instanceof Error ? cause.message : gt`Refresh the project to check the plan.`,
+      });
     } finally {
       lock.current = false;
       setBusy(false);
     }
   }
-  // Decisions first: an approval should not wait below finished plans.
-  const plans = (state.plans ?? []).toSorted(
-    (a, b) => Number(b.status === "proposed") - Number(a.status === "proposed"),
-  );
-  return (
-    <div>
-      {unverified && (
-        <p role="status" className="mb-3 rounded-md bg-warning-surface p-2">
-          <T>
-            Check the original assignment receipt before retrying. Release only unused or rejected
-            slots. Do not send a second request.
-          </T>
-        </p>
-      )}
-      <fieldset disabled={busy} className="grid gap-2">
-        {!plans.length && (
-          <p className="text-muted-foreground">
-            <T>No plans yet. Propose one below, or ask the orchestrator to.</T>
-          </p>
-        )}
-        {plans.map((p) => (
-          <div key={p.id} className="grid gap-1 border-b pb-3">
-            {p.dependsOn?.length ? (
-              <p>
-                <T>Prerequisites</T> ·{" "}
-                {p.dependsOn
-                  .map(
-                    (id) =>
-                      titles.get(id)?.title ??
-                      state.plans?.find((plan) => plan.id === id)?.title ??
-                      id,
-                  )
-                  .join(", ")}
-              </p>
-            ) : null}
-            <strong>
-              {p.title} · P{p.priority} · {p.kind}
-            </strong>
-            <p className="whitespace-pre-wrap break-words">{p.objective}</p>
-            {p.brief && (
-              <p>
-                <T>Includes the first direct prompt and its attachments</T> · {label} · {p.brief.id}{" "}
-                · {p.brief.digest.slice(0, 10)}
-                <br />
-                {p.brief.preview} · {p.brief.names.join(", ")}
-              </p>
-            )}
-            <span>
-              {label} · {p.modelSelection.instanceId} / {p.modelSelection.model} ·{" "}
-              {p.status === "created"
-                ? messages(runtimeModeConfig[p.initialMode ?? "approval-required"].label)
-                : gt`Default: ${{ mode: messages(runtimeModeConfig[state.permissionDefaults?.initial ?? "approval-required"].label) }}`}
-            </span>
-            <div className="flex flex-wrap items-center gap-3 text-primary">
-              {p.status === "proposed" ? (
-                <>
-                  <Button
-                    type="button"
-                    size="xs"
-                    onClick={() => void submit({ type: "approve", id: p.id })}
-                  >
-                    <T>Approve plan</T>
-                  </Button>
-                  <button onClick={() => void submit({ type: "discard", id: p.id })}>
-                    <T>Discard</T>
-                  </button>
-                </>
-              ) : p.status === "approved" ? (
-                <>
-                  <button onClick={() => void submit({ type: "discard", id: p.id })}>
-                    <T>Discard plan and keep any existing thread</T>
-                  </button>
-                  <button onClick={() => void submit({ type: "create", id: p.id })}>
-                    <T>Create approved topic</T>
-                  </button>
-                </>
-              ) : (
-                <>
-                  {p.status === "created" ? (
-                    <>
-                      {!p.assignment ? (
-                        <>
-                          <button onClick={() => void submit({ type: "discard", id: p.id })}>
-                            <T>Discard plan only</T>
-                          </button>
-                          <button onClick={() => void submit({ type: "reserve", id: p.id })}>
-                            <T>Reserve worker</T> · {label}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span>
-                            {p.assignment.attempted ? (
-                              <T>Delivery unconfirmed · check the topic before retrying</T>
-                            ) : (
-                              <T>Reserved</T>
-                            )}{" "}
-                            · {label} · {p.assignment.actor} · {p.assignment.at}
-                          </span>
-                          {p.assignment.attempted && (
-                            <button onClick={() => void submit({ type: "cancelStart", id: p.id })}>
-                              <T>Cancel only if undelivered</T>
-                            </button>
-                          )}
-                          <button onClick={() => void submit({ type: "releaseSlot", id: p.id })}>
-                            <T>Release unused or rejected slot</T>
-                          </button>
-                          <button
-                            onClick={() =>
-                              void submit({
-                                type: "submit",
-                                id: p.id,
-                                ...(p.dependsOn?.length
-                                  ? { prerequisitesAccepted: true as const }
-                                  : {}),
-                              })
-                            }
-                          >
-                            {p.assignment.attempted ? (
-                              <T>Check receipt and retry same assignment if missing</T>
-                            ) : p.dependsOn?.length ? (
-                              <T>Confirm prerequisites are met and start task</T>
-                            ) : (
-                              <T>Start task</T>
-                            )}
-                          </button>
-                        </>
-                      )}
-                    </>
-                  ) : (
-                    <span>
-                      <T>Submitted</T> · {label} · {p.submission?.at}{" "}
-                      {p.assignment && <code className="break-all">{p.assignment.command}</code>}
-                    </span>
-                  )}
-                  <button onClick={() => open(p.id)}>
-                    <T>Open topic</T>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        ))}
-        <h3 className="pt-2 font-medium">
-          <T>Propose a plan</T>
-        </h3>
-        <p className="text-muted-foreground">
-          <T>
-            Approve one plan at a time. You or the coordinator can then create the topic. Starting
-            work is separate. Tasks share this project checkout. Filesystem permissions stay
-            separate.
-          </T>
-        </p>
-        <input
-          className="rounded border p-2"
-          placeholder={gt`Topic title`}
-          value={title}
-          maxLength={120}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-        {dependencies.length > 0 && (
-          <button onClick={() => setDependencies([])}>
-            <T>Clear prerequisites</T>
-          </button>
-        )}
-        {state.topics?.rows.some((r) => r.kind) && (
-          <details>
-            <summary>
-              <T>Prerequisites</T> ({dependencies.length})
-            </summary>
-            {state.topics.rows
-              .filter((r) => r.kind)
-              .map((r) => (
-                <label key={r.id} className="flex gap-2 py-1">
-                  <input
-                    type="checkbox"
-                    disabled={
-                      !dependencies.includes(r.id) &&
-                      (dependencies.length >= 16 || !titles.has(r.id))
-                    }
-                    checked={dependencies.includes(r.id)}
-                    onChange={(e) =>
-                      setDependencies(
-                        e.target.checked
-                          ? [...dependencies, r.id]
-                          : dependencies.filter((id) => id !== r.id),
-                      )
-                    }
+  const plans = (state.plans ?? [])
+    .filter((p) =>
+      review
+        ? p.status === "proposed" && p.coordinator === state.coordinator?.threadId
+        : p.status !== "proposed",
+    )
+    .toSorted((a, b) => stageOrder[planStage(a)] - stageOrder[planStage(b)]);
+  if (review) {
+    const outline =
+      state.outline?.coordinator === state.coordinator?.threadId ? state.outline : undefined;
+    const batch = plans.filter((p) => !p.brief);
+    const first = batch[0];
+    const target = outline?.coordinator ?? first?.id;
+    if (!plans.length && !outline) return null;
+    return (
+      <section
+        aria-label={gt`Proposed project plan`}
+        className="mb-2 rounded-xl border bg-background text-sm shadow-sm"
+      >
+        <details key={outline?.version ?? "legacy"}>
+          <summary className="cursor-pointer px-4 py-2 font-medium">
+            {outline?.title ?? gt`Review project plan`} · {outline?.sections.length ?? plans.length}
+          </summary>
+          <ol className="max-h-[35dvh] divide-y overflow-y-auto overscroll-contain px-4 pb-2">
+            {outline
+              ? outline.sections.map((part, i) => (
+                  <li className="py-2" key={part.title}>
+                    <strong>
+                      {i + 1}. {part.title}
+                    </strong>
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed wrap-anywhere">
+                      {part.objective}
+                    </p>
+                    {!!part.after?.length && (
+                      <p className="text-xs text-muted-foreground">
+                        <T>After</T> ·{" "}
+                        {part.after.map((n) => outline.sections[n - 1]?.title).join(", ")}
+                      </p>
+                    )}
+                    {!!part.dependsOn?.length && (
+                      <p className="text-xs text-muted-foreground">
+                        <T>Prerequisites</T> ·{" "}
+                        {part.dependsOn.map((id) => titles.get(id)?.title ?? id).join(", ")}
+                      </p>
+                    )}
+                  </li>
+                ))
+              : plans.map((plan) => (
+                  <PlanItem
+                    key={plan.id}
+                    plan={plan}
+                    state={state}
+                    titles={titles}
+                    label={label}
+                    busy={busy}
+                    error={undefined}
+                    submit={(operation) => void submit(plan.id, operation)}
+                    open={open}
                   />
-                  {titles.get(r.id)?.title ??
-                    state.plans?.find((p) => p.id === r.id)?.title ??
-                    r.id}
-                </label>
-              ))}
-          </details>
-        )}
-        <label>
-          <input type="checkbox" checked={includeBrief} onChange={(e) => share(e.target.checked)} />{" "}
-          <T>Share the original project prompt and attachments with this topic</T>
-        </label>
-        {state.knowledge?.at(-1) && (
-          <button
-            type="button"
-            className="project-action"
-            disabled={!!title || !!objective}
-            onClick={() => {
-              const k = state.knowledge?.at(-1);
-              if (k) {
-                setTitle((k.direction || k.summary).slice(0, 120));
-                setObjective((k.plan || k.direction || k.summary).slice(0, 4000));
+                ))}
+          </ol>
+        </details>
+        {failure && <PaneError>{failure.message}</PaneError>}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-3">
+          <span className="text-xs text-muted-foreground">
+            <T>Ask for changes in chat before approving.</T>
+          </span>
+          {outline && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() =>
+                void submit(outline.coordinator, {
+                  type: "discardOutline",
+                  version: outline.version,
+                })
               }
-            }}
-          >
-            <T>Draft plan from current summary</T>
-          </button>
-        )}
-        <textarea
-          className="rounded border p-2"
-          placeholder={gt`Agreed objective and acceptance criteria`}
-          value={objective}
-          maxLength={4000}
-          onChange={(e) => setObjective(e.target.value)}
-        />
-        <div className="flex gap-3">
-          <select
-            aria-label={gt`Priority`}
-            value={priority}
-            onChange={(e) => setPriority(Number(e.target.value) as 2 | 3 | 4 | 5)}
-          >
-            {[2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>
-                P{n}
-              </option>
-            ))}
-          </select>
-          <label>
-            <input
-              type="checkbox"
-              checked={persistent}
-              onChange={(e) => setPersistent(e.target.checked)}
-            />{" "}
-            <T>Persistent topic</T>
-          </label>
-          <button
-            className="ml-auto disabled:opacity-40"
-            disabled={!title.trim() || !objective.trim()}
-            onClick={() =>
-              void submit({
-                type: "propose",
-                includeBrief,
-                draft: {
-                  dependsOn: dependencies,
-                  title: title.trim(),
-                  objective: objective.trim(),
-                  priority,
-                  kind: persistent ? "persistent" : "task",
-                },
-              })
-            }
-          >
-            <T>Propose plan</T>
-          </button>
+            >
+              <T>Discard draft</T>
+            </Button>
+          )}
+          {target && !state.agentSettings?.individualApprovals && !state.capacity?.manual && (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void submit(
+                  target,
+                  outline
+                    ? { type: "approveOutline", version: outline.version }
+                    : { type: "approveSet", ids: batch.map((p) => p.id) },
+                )
+              }
+            >
+              <T>Approve project plan</T>
+            </Button>
+          )}
         </div>
-      </fieldset>
-      {error && <p role="alert">{error}</p>}
-    </div>
+      </section>
+    );
+  }
+  return (
+    <PaneStack className="gap-3">
+      {unverified && (
+        <Alert variant="warning" size="compact">
+          <TriangleAlertIcon />
+          <AlertDescription>
+            <T>
+              Check the original assignment receipt before retrying. Release only unused or rejected
+              slots. Do not send a second request.
+            </T>
+          </AlertDescription>
+        </Alert>
+      )}
+      {failure && <PaneError>{failure.message}</PaneError>}
+      {plans.length ? (
+        <ul aria-label={gt`Plans`} className="divide-y divide-border/60">
+          {plans.map((plan) => (
+            <PlanItem
+              key={plan.id}
+              plan={plan}
+              state={state}
+              titles={titles}
+              label={label}
+              busy={busy}
+              error={failure?.id === plan.id ? failure.message : undefined}
+              submit={(operation) => void submit(plan.id, operation)}
+              open={open}
+            />
+          ))}
+        </ul>
+      ) : (
+        <PaneEmpty
+          title={gt`No approved plans yet`}
+          description={gt`Review the plan in orchestrator chat. Approved sections appear here.`}
+        />
+      )}
+    </PaneStack>
   );
 }

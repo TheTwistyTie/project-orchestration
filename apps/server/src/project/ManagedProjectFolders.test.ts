@@ -374,6 +374,27 @@ const TEST_IDENTITY = {
 const gitOutput = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, args).pipe(Effect.map((result) => result.stdout.trim()));
 
+it.effect("a recreated Pilot project gets a fresh provider memory path", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const home = path.join(baseDir, "T3-Improvements", "pilot-i", "state");
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* withGitEnv(
+        TEST_IDENTITY,
+        Effect.gen(function* () {
+          const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+          const first = yield* folders.createNamedProject({ name: "Paper Planes" });
+          yield* fs.rename(first.workspaceRoot, path.join(baseDir, "recycled"));
+          const next = yield* folders.createNamedProject({ name: "Paper Planes" });
+          assert.notEqual(next.workspaceRoot, first.workspaceRoot);
+          assert.match(path.basename(next.workspaceRoot), /^paper-planes--[a-f0-9]{16}$/u);
+        }),
+      ).pipe(Effect.provide(Layer.fresh(layer(home))));
+    }),
+  ),
+);
 it.effect("starts a named project as a committed repository, and suffixes a taken name", () =>
   withScratch(({ baseDir }) =>
     withGitEnv(

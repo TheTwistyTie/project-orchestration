@@ -1,3 +1,6 @@
+import { workerInstructions, supervisorInstructions } from "./AgentInstructions.ts";
+import { agentPreset } from "@t3tools/shared/projectCoordinator";
+import type { ProjectOwnership } from "@t3tools/contracts";
 import { topicNotice, projectSupervisor } from "./TopicDelivery.ts";
 import { RunId, MessageId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
@@ -7,6 +10,18 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import { coordinatorContext, isCoordinatorCandidate } from "./CoordinatorContext.ts";
 
+it("separates worker roles and describes Auto only for opted-in roles", () => {
+  const a = agentPreset("quality");
+  const state = {
+    agentSettings: { ...a, reviewer: { ...a.reviewer, auto: true } },
+    capacity: { agents: "topics", limit: 4 },
+  } as ProjectOwnership;
+  assert.include(supervisorInstructions(state, "task"), "Auto model selection for reviewer.");
+  assert.include(supervisorInstructions(state), "orchestrator_capabilities");
+  assert.include(workerInstructions("review"), "Do not edit files");
+  assert.include(workerInstructions("test"), "reproducible steps");
+  assert.include(workerInstructions("implementation"), "file ownership");
+});
 it.effect("limits context to a ready owner and open questions addressed to it", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -22,6 +37,8 @@ it.effect("limits context to a ready owner and open questions addressed to it", 
     const context = yield* load;
     assert.include(context, "visible");
     assert.include(context, "t3_project_topic");
+    assert.include(context, "permanent project orchestrator");
+    assert.include(context, "Do not spawn additional subagents");
     yield* sql`UPDATE project_ownership SET record=json_set(record,'$.capacity',json('{"limit":1,"agents":"off","contextBudget":6000,"revision":1,"actor":"tester","device":"test","at":"now"}'),'$.members',json_array('p','other',${"x".repeat(7000)}))`;
     const trimmed = yield* load;
     assert.include(trimmed, "visible");
@@ -96,12 +113,28 @@ it.effect(
       };
       const notice = yield* topicNotice(sql, run);
       assert.equal(notice?.threadId, "primary");
+      assert.include(notice!.text, "t3_project_goal");
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json='{"messageId":"m","createdBy":"user"}'`;
+      assert.equal((yield* topicNotice(sql, run))?.threadId, "primary");
+      assert.notInclude(
+        (yield* topicNotice(sql, { ...run, status: "failed" }))!.text,
+        "action complete",
+      );
       assert.equal(notice?.dispatchMode?.type, "queue_after_active");
       assert.equal(notice?.commandId, (yield* topicNotice(sql, run))?.commandId);
       assert.isUndefined(yield* topicNotice(sql, { ...run, status: "running" }));
       assert.include(
         yield* coordinatorContext(sql, ProjectId.make("p"), run.threadId, "approval-required"),
         "projectQuestion true",
+      );
+      assert.include(
+        yield* coordinatorContext(sql, ProjectId.make("p"), run.threadId, "approval-required"),
+        "Own this system",
+      );
+      yield* sql`UPDATE project_ownership SET record=json_set(record,'$.topics.rows[0].kind','task')`;
+      assert.include(
+        yield* coordinatorContext(sql, ProjectId.make("p"), run.threadId, "approval-required"),
+        "Deliver the assigned objective",
       );
       assert.isFalse(projectSupervisor(undefined, run.threadId));
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json='{"messageId":"m","senderThreadId":"unrelated"}'`;

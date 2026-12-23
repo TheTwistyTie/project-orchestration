@@ -45,6 +45,74 @@ describe("Coordinator audiences", () => {
       "reasoning",
     );
   });
+  it("shows the coordinator’s published review without its topic notice, tools or private progress", () => {
+    if (reply.item.type !== "assistant_message") throw new Error("expected a reply");
+    const id = MessageId.make("project-report:topic-run");
+    const notice: Row = {
+      ...prompt,
+      item: {
+        ...user,
+        type: "notification",
+        source: { kind: "system" },
+        summary: "Topic run completed",
+        outcome: "unknown",
+      },
+    };
+    const report = {
+      ...reply,
+      item: {
+        ...reply.item,
+        phase: "final_answer",
+        status: "completed",
+        streaming: false,
+        text: "Review passed. [Preview](https://example.com)",
+      },
+    } satisfies Row;
+    const progress: Row = { ...reply, item: { ...reply.item, phase: "commentary" } };
+    const run = { ...root, userMessageId: id };
+    const message = {
+      ...user,
+      id,
+      role: "user" as const,
+      createdBy: "agent" as const,
+      creationSource: "server" as const,
+      senderThreadId: ThreadId.make("topic"),
+      notification: {
+        source: { kind: "system" as const },
+        summary: "Topic run completed",
+        outcome: "unknown" as const,
+      },
+      projectAudience: { audience: "operational" as const, purpose: "agent-exchange" as const },
+    };
+    const data = { ...source, runs: [run], messages: [message] };
+    const input = [notice, progress, rows[1]!, report];
+    expect(directConversationRows(input, data)).toEqual([report]);
+    const approvalId = MessageId.make("project-approval:parent:3");
+    const { senderThreadId: _sender, ...systemMessage } = message;
+    const approval = {
+      ...data,
+      runs: [{ ...run, userMessageId: approvalId }],
+      messages: [{ ...systemMessage, id: approvalId }],
+    };
+    expect(directConversationRows(input, approval)).toEqual([report]);
+    expect(directConversationRows(input, { ...approval, messages: [] })).toEqual([report]);
+    expect(directConversationRows([report], data)[0]).toBe(report);
+    expect(directConversationRows(input, { ...data, messages: [] })).toEqual([report]);
+    expect(
+      directConversationRows(input, { ...data, messages: [{ ...message, creationSource: "mcp" }] }),
+    ).toEqual([]);
+    expect(directConversationRows(input, { ...data, runs: [root] })).toEqual([]);
+    expect(
+      directConversationRows(
+        [
+          { ...report, projectAudience: { audience: "operational", purpose: "progress" } },
+          { ...report, item: { ...report.item, parentItemId: user.id } },
+          { ...report, item: { ...report.item, streaming: true } },
+        ],
+        data,
+      ),
+    ).toEqual([]);
+  });
   it("keeps agent-initiated traffic out even if a human steers the same run", () => {
     const internal: Row = {
       ...prompt,

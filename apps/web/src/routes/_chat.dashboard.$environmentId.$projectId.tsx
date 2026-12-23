@@ -11,7 +11,6 @@ import {
 } from "../components/ProjectControls";
 import { QuestionSignal } from "../components/ProjectJournal";
 import { PaneDisclosure, PaneGroup, PaneRow, PaneStack } from "../components/ProjectPane";
-import { ProjectPermissionDefaults } from "../components/ProjectPermissionDefaults";
 import { ProjectPermissions } from "../components/ProjectPermissions";
 import { ProjectSignals } from "../components/ProjectSignals";
 import {
@@ -40,6 +39,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { serverEnvironment } from "../state/server";
 import { ProjectTopics } from "../components/ProjectTopics";
 import { DashboardThreadPanel } from "../components/DashboardThreadPanel";
+import { ProjectPlanPanel } from "../components/ProjectPlan";
 import { ProjectCoordinatorChat } from "../components/ProjectCoordinatorChat";
 import { ProjectOwnershipPanel } from "../components/ProjectOwnershipPanel";
 import { DashboardMembers } from "../components/DashboardMembers";
@@ -425,9 +425,7 @@ function Dashboard() {
   const ownable = capabilities?.projectOwnership === true && readable.has(member.environmentId);
   const section = requested && sections.has(requested) ? requested : null;
   const listed = section === null;
-  const proposals = organization?.plans?.filter((p) => p.status === "proposed").length ?? 0;
   const sectionDetails: Partial<Record<ControlSection, string>> = {};
-  if (proposals) sectionDetails.plans = gt`${{ count: proposals }} to approve`;
   if (ownerHere?.capacity?.limit === 0) sectionDetails.delegation = gt`Paused`;
   const openHere = (id: string) =>
     setPanel(selectPanelThread(panel, workspaceKey(member.environmentId, id)));
@@ -496,6 +494,7 @@ function Dashboard() {
           setPanel(selectPanelThread(panel, workspaceKey(t.environmentId, t.id)));
         }}
         group={slots.group}
+        priority={slots.priority}
         leading={slots.leading}
         links={slots.links}
         actions={
@@ -629,6 +628,21 @@ function Dashboard() {
                 </span>
                 <div ref={setQueueSlot} className="shrink-0 text-xs" />
               </div>
+              {organized &&
+                organizer &&
+                section !== "activity" &&
+                capabilities?.projectQuestions &&
+                capabilities.projectJournal && (
+                  <QuestionSignal
+                    key={JSON.stringify([
+                      member.environmentId,
+                      organized.logicalId,
+                      organized.owner,
+                    ])}
+                    state={organized}
+                    onReview={() => setSection("activity")}
+                  />
+                )}
               <div className="flex min-h-0 min-w-0 flex-1 flex-col text-sm">
                 {online &&
                 config?.environment.capabilities.projectCoordinator &&
@@ -636,6 +650,27 @@ function Dashboard() {
                   <DashboardSlots.Provider
                     value={{
                       queue: queueSlot,
+                      planReview:
+                        organized &&
+                        sections.has("plans") &&
+                        (organized.outline ||
+                          organized.plans?.some((p) => p.status === "proposed")) ? (
+                          <ProjectPlanPanel
+                            key={workspaceKey(member.environmentId, organized.logicalId)}
+                            review
+                            state={organized}
+                            titles={
+                              new Map(
+                                allThreads
+                                  .filter((t) => t.environmentId === member.environmentId)
+                                  .map((t) => [t.id, t]),
+                              )
+                            }
+                            label={selected.host}
+                            unverified={false}
+                            open={openHere}
+                          />
+                        ) : null,
                       activity: activitySlot,
                       approvals:
                         coordinating &&
@@ -721,21 +756,33 @@ function Dashboard() {
                     </span>
                   </summary>
                   <div ref={setActivitySlot} />
-                  <button
-                    type="button"
-                    data-dashboard-navigate
-                    className="mx-4 my-2 flex items-center gap-2 text-xs font-medium text-primary hover:underline"
-                    onClick={() => {
-                      closeThreadPopout(scopeThreadRef(pinned.environmentId, pinned.id));
-                      setMaximized(false);
-                      setPanel(
-                        selectPanelThread(panel, workspaceKey(pinned.environmentId, pinned.id)),
-                      );
-                    }}
-                  >
-                    <T>Open full conversation</T>
-                    <PanelRightIcon className="size-3.5" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-x-4 px-4 py-2 text-xs font-medium text-primary">
+                    <button
+                      type="button"
+                      data-dashboard-navigate
+                      className="flex items-center gap-2 hover:underline"
+                      onClick={() => {
+                        closeThreadPopout(scopeThreadRef(pinned.environmentId, pinned.id));
+                        setMaximized(false);
+                        setPanel(
+                          selectPanelThread(panel, workspaceKey(pinned.environmentId, pinned.id)),
+                        );
+                      }}
+                    >
+                      <T>Open full conversation</T>
+                      <PanelRightIcon className="size-3.5" />
+                    </button>
+                    {sections.has("activity") && (
+                      <button
+                        type="button"
+                        data-dashboard-navigate
+                        className="hover:underline"
+                        onClick={() => setSection("activity")}
+                      >
+                        <T>Questions & history</T>
+                      </button>
+                    )}
+                  </div>
                 </details>
               )}
               <ProjectNavigation
@@ -904,18 +951,8 @@ function Dashboard() {
                       }}
                     />
                   )}
-                  {writable && (topicApprovals || sections.has("plans")) && (
+                  {writable && topicApprovals && (
                     <PaneGroup label={gt`Agent access`}>
-                      {organized && sections.has("plans") && (
-                        <ProjectPermissionDefaults
-                          key={JSON.stringify([
-                            organized.registry,
-                            organized.logicalId,
-                            organized.permissionDefaults?.revision,
-                          ])}
-                          state={organized}
-                        />
-                      )}
                       {topicApprovals && (
                         <PaneRow
                           title={gt`Topic approvals`}
@@ -1147,21 +1184,6 @@ function Dashboard() {
                       open={openHere}
                     />
                   )}
-                  {organized &&
-                    organizer &&
-                    capabilities?.projectQuestions &&
-                    capabilities.projectJournal && (
-                      <QuestionSignal
-                        key={JSON.stringify([
-                          member.environmentId,
-                          organized.logicalId,
-                          organized.owner,
-                          section === "activity",
-                        ])}
-                        state={organized}
-                        onReview={() => setSection("activity")}
-                      />
-                    )}
                 </div>
               </div>
               {listed &&

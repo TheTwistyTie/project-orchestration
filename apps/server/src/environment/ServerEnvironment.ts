@@ -335,6 +335,7 @@ export const make = Effect.gen(function* () {
       independentOrchestration: !pilot,
       projectLiveSync: !pilot,
       projectCoordinator: true,
+      ...(pilot ? { pilotProjectDefaults: true } : {}),
       projectKnowledge: true,
       projectIndependent: !pilot,
       projectTopics: true,

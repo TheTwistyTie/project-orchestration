@@ -1,4 +1,9 @@
-import { TopicInput, TopicOutput } from "../../../project/CoordinatorTopics.ts";
+import {
+  GoalInput,
+  GoalOutput,
+  TopicInput,
+  TopicOutput,
+} from "../../../project/CoordinatorTopics.ts";
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -92,9 +97,22 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const ProjectGoalTool = Tool.make("t3_project_goal", {
+  description:
+    "Project coordinator only. Use action goals to list current topic objectives and run ids. After reading and verifying a reviewable result against the objective, use complete with id and run to mark it done and satisfy dependencies. Never complete partial work. Does not approve plans or start workers.",
+  parameters: GoalInput,
+  success: GoalOutput,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Review project goals")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const ProjectTopicTool = Tool.make("t3_project_topic", {
   description:
-    "Project coordinator only. List topic plans, propose a persistent topic or task with title, objective, kind, priority (2–5) and optional dependsOn existing topic ids, or create a dashboard-approved topic by id without starting work. Never substitute a regular thread.",
+    "Project coordinator only. list returns the current outline and plans. Use outline to save or replace ONE chat draft {title, sections:[{title, objective, after?: earlier section numbers starting at 1, dependsOn?: existing topic IDs, kind?: persistent or task, priority?: 2-5, autoTarget?}]}. Auto topic models require autoTarget {providerInstanceId,model,reason} per section from orchestrator_capabilities. Omit for inherited/fixed models. Only use propose for individual approval mode. After approval use create by approved id. Never substitute ordinary threads.",
   parameters: TopicInput,
   success: TopicOutput,
   failure: OrchestratorMcpFailure,
@@ -412,6 +430,7 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
+  ProjectGoalTool,
   ProjectTopicTool,
   DelegateTaskTool,
   TaskStatusTool,

@@ -1136,6 +1136,78 @@ it.effect("marks a never-visited thread's first completion unread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("restricts planned topics with their parent without upgrading them later", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("family-project");
+    const parent = ThreadId.make("family-owner");
+    const topic = ThreadId.make("family-topic");
+    const sibling = ThreadId.make("unrelated");
+    for (const threadId of [parent, topic, sibling]) {
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-" + threadId),
+        threadId,
+        projectId,
+        title: "Family",
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+    const record = JSON.stringify({
+      version: 1,
+      registry: "local",
+      logicalId: "family",
+      home: projectId,
+      owner: projectId,
+      members: [projectId],
+      pending: null,
+      revision: 1,
+      plans: [
+        {
+          version: 1,
+          id: topic,
+          coordinator: parent,
+          modelSelection,
+          status: "created",
+          initialMode: "auto",
+          title: "Topic",
+          objective: "Test",
+          kind: "task",
+          priority: 2,
+        },
+      ],
+    });
+    yield* sql`INSERT INTO project_ownership VALUES('family',1,${record})`;
+    yield* sql`INSERT INTO project_ownership_members VALUES(${projectId},'family')`;
+    yield* orchestrator.dispatch({
+      type: "thread.runtime-mode.set",
+      commandId: CommandId.make("lower-family"),
+      threadId: parent,
+      expectedRuntimeMode: "auto",
+      runtimeMode: "approval-required",
+    });
+    assert.equal((yield* projections.getThread(topic)).runtimeMode, "approval-required");
+    assert.equal((yield* projections.getThread(sibling)).runtimeMode, "auto");
+    yield* orchestrator.dispatch({
+      type: "thread.runtime-mode.set",
+      commandId: CommandId.make("raise-owner"),
+      threadId: parent,
+      expectedRuntimeMode: "approval-required",
+      expectedPermissionRevision: 1,
+      runtimeMode: "auto",
+    });
+    assert.equal((yield* projections.getThread(topic)).runtimeMode, "approval-required");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const completeAndSnoozeThread = Effect.fn("test.completeAndSnoozeThread")(function* (
   name: string,
   snoozeMinutes: number,

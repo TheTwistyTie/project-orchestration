@@ -368,6 +368,12 @@ describe("orchestrator MCP toolkit", () => {
           const create = { action: "create", id };
           const attempts = yield* Effect.all([call(create), call(create)], { concurrency: 2 });
           expect(attempts.some((a) => !a.isError)).toBe(true);
+          expect(
+            (yield* invoke("t3_project_goal", { action: "goals" })).structuredContent,
+          ).toMatchObject({ goals: [{ id, done: false, reviewable: false }] });
+          expect(
+            (yield* invoke("t3_project_goal", { action: "complete", id, run: "missing" })).isError,
+          ).toBe(true);
           expect((yield* call(create)).structuredContent).toMatchObject({
             plans: [{ id, status: "created" }],
           });
@@ -380,6 +386,39 @@ describe("orchestrator MCP toolkit", () => {
           const projection = yield* orchestrator.getThreadProjection(id);
           expect(projection.thread.runtimeMode).toBe("approval-required");
           expect(projection.runs).toHaveLength(0);
+          const outline = {
+            title: "Release",
+            sections: [
+              { title: "Preview", objective: "Show the scene" },
+              { title: "Publish", objective: "Save a PNG", after: [1] },
+            ],
+          };
+          expect((yield* call({ action: "outline", outline })).structuredContent).toMatchObject({
+            plans: [],
+          });
+          expect((yield* call({ action: "list" })).structuredContent).toMatchObject({ outline });
+          const pending = (yield* service.read(projectId))!;
+          expect(pending.plans).toHaveLength(1);
+          expect(pending.topics?.rows).toHaveLength(1);
+          yield* service.plan(
+            {
+              registry,
+              projectId,
+              logicalId: pending.logicalId,
+              revision: pending.revision,
+              operation: { type: "approveOutline", version: pending.outline!.version },
+            },
+            () => Effect.die("premature dispatch"),
+            undefined,
+            { actor: "user", device: "desktop" },
+          );
+          expect((yield* call({ action: "list" })).structuredContent).toMatchObject({
+            plans: [
+              { id, status: "created" },
+              { title: "Preview", status: "approved" },
+              { title: "Publish", status: "approved" },
+            ],
+          });
           return;
         }
 

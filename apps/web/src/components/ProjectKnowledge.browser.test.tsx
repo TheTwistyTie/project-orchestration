@@ -34,6 +34,12 @@ it("opens without a model call and supports manual refresh without editing the s
   await expect.element(screen.getByText("Local only · Scope")).toBeVisible();
   await expect.element(screen.getByText("Old target", { exact: false })).toHaveLength(0);
   await expect.element(screen.getByText(/Decisions changed since/)).toBeVisible();
+  await expect.element(screen.getByRole("dialog")).toBeVisible();
+  await screen
+    .getByRole("dialog")
+    .element()
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await expect.element(screen.getByRole("dialog")).toHaveLength(0);
   await screen.getByRole("button", { name: "Refresh project summary" }).click();
   expect(refresh).toHaveBeenCalledOnce();
 });

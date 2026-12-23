@@ -4,7 +4,6 @@ import {
   LayoutGridIcon,
   MessagesSquareIcon,
   ClipboardCheckIcon,
-  InboxIcon,
   ListOrderedIcon,
   GitBranchIcon,
   BookOpenCheckIcon,
@@ -22,18 +21,16 @@ const order = [
   "plans",
   "dependencies",
   "decisions",
-  "activity",
   "messages",
   "delegation",
   "imports",
   "settings",
 ] as const;
-export type ControlSection = (typeof order)[number];
+export type ControlSection = (typeof order)[number] | "activity";
 
-const tabs = ["plans", "activity", "messages"] as const;
+const tabs = ["plans", "messages"] as const;
 const symbols = {
   plans: ClipboardCheckIcon,
-  activity: InboxIcon,
   messages: ListOrderedIcon,
   dependencies: GitBranchIcon,
   decisions: BookOpenCheckIcon,
@@ -45,10 +42,10 @@ const symbols = {
 function useSectionTitles(): Record<ControlSection, string> {
   const gt = useGT();
   return {
-    plans: gt`Topic plans & approvals`,
+    plans: gt`Approved plans`,
     dependencies: gt`Goals & blockers`,
     decisions: gt`Project decisions`,
-    activity: gt`Questions & progress`,
+    activity: gt`Questions & history`,
     messages: gt`Queued messages`,
     delegation: gt`Delegation & worker limits`,
     settings: gt`Project settings`,
@@ -66,7 +63,7 @@ export function ProjectNavigation({
 }) {
   const gt = useGT();
   const titles = useSectionTitles();
-  const names = { plans: gt`Plans`, activity: gt`Inbox`, messages: gt`Queue` };
+  const names = { plans: gt`Plans`, messages: gt`Queue` };
   return (
     <nav className="project-view-tabs" aria-label={gt`Project views`}>
       <button type="button" aria-pressed={!section} onClick={onThreads}>

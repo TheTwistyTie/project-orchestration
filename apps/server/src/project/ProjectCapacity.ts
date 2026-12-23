@@ -1,3 +1,5 @@
+import { checkPrerequisites } from "./PlanDelegation.ts";
+import { effectiveWorkerLimit } from "@t3tools/shared/projectCoordinator";
 import {
   ProjectOwnership,
   RuntimeMode,
@@ -59,7 +61,7 @@ export const checkCapacity = Effect.fn("project.capacity")(function* (
   state: ProjectOwnership,
   own?: ThreadId,
 ) {
-  const limit = state.capacity?.limit ?? 4;
+  const limit = effectiveWorkerLimit(state);
   if (!limit) return yield* deny("New assignments are paused.");
   const { busy, reserved } = yield* workload(sql, state, own);
   if (busy + reserved >= limit)
@@ -75,10 +77,55 @@ export const projectPolicy = Effect.fn("project.policy")(function* (
   return row ? yield* decode(row.record) : undefined;
 });
 
+// Follow creation authority, never visual grouping, references or a moved board row.
+export function permissionDescendants(
+  state: ProjectOwnership,
+  root: ThreadId,
+  rows: readonly { id: ThreadId; parent: ThreadId | null; managed: number }[],
+) {
+  const parentByTopic = new Map(
+    state.plans?.filter((p) => p.initialMode !== undefined).map((p) => [p.id, p.coordinator]),
+  );
+  const children = new Map<ThreadId, ThreadId[]>();
+  for (const row of rows) {
+    const parent = row.parent ?? parentByTopic.get(row.id);
+    if (!parent || row.managed) continue;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(row.id);
+    children.set(parent, siblings);
+  }
+  const visited = new Set([root]);
+  for (const id of visited) {
+    for (const child of children.get(id) ?? []) visited.add(child);
+  }
+  visited.delete(root);
+  return [...visited];
+}
+
+export const readPermissionDescendants = Effect.fn("project.permissionDescendants")(function* (
+  sql: SqlClient.SqlClient,
+  project: ProjectId,
+  root: ThreadId,
+) {
+  const state = yield* projectPolicy(sql, project);
+  if (!state || state.pending || state.owner !== project) return [];
+  const rows = yield* sql<{ id: ThreadId; parent: ThreadId | null; managed: number }>`
+    SELECT thread_id AS id,
+      CASE WHEN json_extract(payload_json,'$.lineage.relationshipToParent')='subagent'
+        THEN json_extract(payload_json,'$.lineage.parentThreadId') END AS parent,
+      CASE WHEN json_extract(payload_json,'$.creationSource')='provider'
+        OR coalesce(json_extract(payload_json,'$.handoff.state'),'failed')!='failed'
+        THEN 1 ELSE 0 END AS managed
+    FROM orchestration_v2_projection_threads
+    WHERE ${sql.in("project_id", state.members)} AND deleted_at IS NULL`;
+  return permissionDescendants(state, root, rows);
+});
+
 export function initialMode(state: ProjectOwnership, parent: RuntimeMode): RuntimeMode {
   const { initial = "approval-required", maximum = "approval-required" } =
     state.permissionDefaults ?? {};
-  const requested = isRuntimeModeAbove(initial, maximum) ? maximum : initial;
+  const preference = initial === "inherit" ? parent : initial;
+  const requested = isRuntimeModeAbove(preference, maximum) ? maximum : preference;
   return isRuntimeModeAbove(requested, parent) ? parent : requested;
 }
 export const checkAgent = Effect.fn("project.checkAgent")(function* (
@@ -87,6 +134,7 @@ export const checkAgent = Effect.fn("project.checkAgent")(function* (
   thread: ThreadId,
   mode?: string,
   question?: ThreadId,
+  target?: ThreadId,
 ) {
   const state = yield* projectPolicy(sql, project);
   if (!state) return;
@@ -119,6 +167,20 @@ export const checkAgent = Effect.fn("project.checkAgent")(function* (
     (!isMode(parent[0]?.runtime_mode) || isRuntimeModeAbove(mode, parent[0].runtime_mode))
   )
     return yield* deny("A delegate cannot exceed its supervisor’s permissions.");
+  if (!question && target && thread !== target) {
+    const topic = state.topics?.rows.find((row) => row.kind && row.id === target);
+    const plan = state.plans?.find((p) => p.id === target);
+    if (
+      plan?.approval?.maximumMode &&
+      isMode(mode) &&
+      isRuntimeModeAbove(mode, plan.approval.maximumMode)
+    )
+      return yield* deny("Review the increased permissions before dispatch.");
+    if (topic)
+      yield* checkPrerequisites(sql, state, [
+        ...new Set([...topic.dependsOn, ...(plan?.dependsOn ?? [])]),
+      ]);
+  }
   // A verified parent question to the coordinator does not occupy a worker slot.
   if (question === state.coordinator.threadId && state.capacity?.limit !== 0) return;
   yield* checkCapacity(sql, state);

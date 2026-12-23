@@ -1,3 +1,4 @@
+import { effectiveWorkerLimit } from "@t3tools/shared/projectCoordinator";
 import type { ProjectOwnership, ProjectQueueSnapshot, ThreadId } from "@t3tools/contracts";
 import { part, plural, useGT, useMessages } from "gt-react";
 import { CircleAlertIcon, InfoIcon } from "lucide-react";
@@ -62,10 +63,9 @@ export function ProjectSignals({
   const gt = useGT();
   const messages = useMessages();
   const [all, showAll] = useState(false);
-  const limit = state.capacity?.limit ?? 4;
+  const limit = effectiveWorkerLimit(state);
   const load = snapshot?.workload;
-  const proposed = state.plans?.filter((p) => p.status === "proposed") ?? [];
-  const outcomes = snapshot?.objectives?.filter((o) => o.canAccept && !o.accepted).length ?? 0;
+
   const unconfirmed = load?.unconfirmed ?? 0;
   const rejected = load?.rejected ?? 0;
   const to = (section: ControlSection) =>
@@ -81,18 +81,6 @@ export function ProjectSignals({
       )}
       {state.coordinator && !state.coordinator.ready && (
         <SignalRow>{gt`The orchestrator is not ready to assign work.`}</SignalRow>
-      )}
-      {proposed.length > 0 && (
-        <SignalRow action={gt`Review plans`} onAction={to("plans")}>
-          {proposed.length === 1
-            ? gt`Plan waiting for your approval: ${{ title: proposed[0]!.title }}`
-            : gt`${{ count: proposed.length }} plans waiting for your approval`}
-        </SignalRow>
-      )}
-      {outcomes > 0 && (
-        <SignalRow action={gt`Review outcomes`} onAction={to("dependencies")}>
-          {gt`${plural({ count: outcomes }, { one: part`${{ count: outcomes }} outcome to accept`, other: part`${{ count: outcomes }} outcomes to accept` })}`}
-        </SignalRow>
       )}
       {unconfirmed > 0 && (
         <SignalRow action={gt`Check receipts`} onAction={to("plans")}>

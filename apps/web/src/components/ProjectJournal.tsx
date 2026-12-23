@@ -160,14 +160,11 @@ export function ProjectJournal({
               <T>Parent questions</T>
             </button>
             <button onClick={() => void submit({ type: "inbox", human: true })}>
-              <T>Human inbox</T>
+              <T>For you</T>
             </button>
           </div>
           <p>
-            <T>
-              These are manual project questions. An answer never grants approval or starts work.
-              After a change, reopen the inbox for its current contents.
-            </T>
+            <T>Recording an answer doesn’t grant approval or start work.</T>
           </p>
           {inbox !== null && (
             <strong>
@@ -304,7 +301,7 @@ export function ProjectJournal({
               {entry.recipient ? (
                 <button onClick={() => open(entry.recipient!)}>{name(entry.recipient)}</button>
               ) : entry.path ? (
-                gt`Human inbox`
+                gt`For you`
               ) : (
                 gt`Unassigned`
               )}

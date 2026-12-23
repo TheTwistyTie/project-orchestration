@@ -1,4 +1,5 @@
-import { ProjectId } from "@t3tools/contracts";
+import { createModelCapabilities } from "@t3tools/shared/model";
+import { PROJECT_COORDINATOR_PREFIX, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
@@ -59,6 +60,8 @@ import {
   dispatchedCommands,
   shellOf,
   installFakeEnvironment,
+  CLAUDE_PROVIDER,
+  CODEX_PROVIDER,
   publishRuntimeMode,
   rejectPendingCommand,
   threadWithHistory,
@@ -1608,19 +1611,15 @@ it("dashboard input follows the active editor across dock changes", async () => 
       owner: PROJECT_ID,
       registry: ENVIRONMENT_ID,
       members: [PROJECT_ID],
-      plans: [
-        {
-          id: ThreadId.make("plan:terrain"),
-          coordinator: coordinator.id,
-          modelSelection: coordinator.modelSelection,
-          status: "proposed",
-          version: 1,
-          priority: 3,
-          kind: "task",
-          title: "Generate terrain",
-          objective: "Build the first mountain layer",
-        },
-      ],
+      outline: {
+        version: 1,
+        coordinator: coordinator.id,
+        title: "Build the valley",
+        sections: [
+          { title: "Generate terrain", objective: "Build the first mountain layer" },
+          { title: "Export", objective: "Save the image", after: [1] },
+        ],
+      },
       decisionLog: [
         {
           id: "d",
@@ -1665,12 +1664,39 @@ it("dashboard input follows the active editor across dock changes", async () => 
   const backToThreads = () => page.getByRole("button", { name: "Back to threads" }).click();
   await expect.element(page.getByRole("button", { name: "New topic" })).toHaveLength(0);
   await expect.element(page.getByText(/Queued messages are held/).first()).toBeVisible();
-  await expect.element(page.getByText("1 question for you")).toBeVisible();
-  await page.getByRole("button", { name: "Review plans" }).click();
+  const question = page.getByText("1 question for you");
+  await expect.element(question).toBeVisible();
+  expect(question.element().closest(".project-dashboard-chat")).not.toBeNull();
+  await page.getByRole("button", { name: "Plans", exact: true }).click();
+  await expect.element(page.getByText("No approved plans yet")).toBeVisible();
+  const review = page.getByRole("region", { name: "Proposed project plan" });
+  expect(review.element().closest(".project-dashboard-chat")).not.toBeNull();
+  await review.getByText(/Build the valley/).click();
   await expect.element(page.getByText("Build the first mountain layer")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Approve plan" })).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: /^Inbox/ })).toHaveLength(0);
+  await expect.element(page.getByRole("button", { name: /Propose topic/ })).toHaveLength(0);
+  await expect.element(page.getByRole("button", { name: "Approve plan" })).toHaveLength(0);
+  await expect.element(review.getByText("Save the image")).toBeVisible();
+  const approvals: unknown[] = [];
+  using _approval = answerRpc(WS_METHODS.projectPlan, (input) => {
+    approvals.push(input);
+    return Effect.succeed({});
+  });
+  await page.getByRole("button", { name: "Approve project plan" }).click();
+  await expect
+    .poll(() => approvals)
+    .toEqual([
+      expect.objectContaining({
+        revision: 1,
+        operation: { type: "approveOutline", version: 1 },
+      }),
+    ]);
   await backToThreads();
   await openControls(/^Goals & blockers/);
+  await expect.element(page.getByText("To-do list", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Accept this run|Reopen goal|Review outcomes/ }))
+    .toHaveLength(0);
   await expect.element(page.getByText(/Queued messages are held/).last()).toBeVisible();
   await backToThreads();
   await openControls(/^Delegation/);
@@ -1685,35 +1711,7 @@ it("dashboard input follows the active editor across dock changes", async () => 
   await expect.element(page.getByText("Protect main checkout")).toHaveLength(0);
   await openControls(/^Project settings/);
   await expect.element(direct).toBeVisible();
-  const savedPolicies: unknown[] = [];
-  using _policy = answerRpc(WS_METHODS.projectPlan, (input) => {
-    savedPolicies.push(input);
-    return Effect.succeed({});
-  });
-  const maximum = page.getByRole("combobox", { name: "Delegation limit" });
-  const initial = page.getByRole("combobox", { name: "Default mode" });
-  await expect.element(initial).toHaveValue("approval-required");
-  await maximum.selectOptions("auto");
-  await initial.selectOptions("auto");
-  await maximum.selectOptions("auto-accept-edits");
-  await expect.element(initial).toHaveValue("auto-accept-edits");
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect.element(initial).toHaveValue("approval-required");
-  expect(savedPolicies).toHaveLength(0);
-  await maximum.selectOptions("auto");
-  await initial.selectOptions("auto-accept-edits");
-  await page.getByRole("button", { name: "Save permissions" }).click();
-  await vi.waitFor(() =>
-    expect(savedPolicies).toEqual([
-      {
-        registry: ENVIRONMENT_ID,
-        projectId: PROJECT_ID,
-        logicalId: "atlas",
-        revision: 1,
-        operation: { type: "permissionDefaults", initial: "auto-accept-edits", maximum: "auto" },
-      },
-    ]),
-  );
+  await expect.element(page.getByRole("combobox", { name: "Default mode" })).toHaveLength(0);
   await openControls(/^Project decisions/);
   await expect.element(decisionSearch).toHaveValue("unrelated");
   await decisionSearch.fill("worktrees");
@@ -1745,32 +1743,27 @@ it("dashboard input follows the active editor across dock changes", async () => 
   await page.getByRole("button", { name: "Apply restrictions (2)" }).click();
   await expect.element(page.getByText(/The family changed or the owner is offline/)).toBeVisible();
   await backToThreads();
-  await page
-    .getByRole("navigation", { name: "Project views" })
-    .getByRole("button", { name: "Inbox", exact: true })
-    .click();
+  await expect.element(page.getByRole("button", { name: "Inbox", exact: true })).toHaveLength(0);
+  await page.getByRole("button", { name: "Answer", exact: true }).click();
   await page.getByRole("button", { name: "Load agent exchanges" }).click();
   await expect
     .element(page.getByText(/Current run · interrupted · 2 known starts · Provider turn recorded/))
     .toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Human inbox", exact: true }))
-    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "For you", exact: true })).toBeVisible();
   await page.getByText("New supervisor note", { exact: true }).click();
   await page.getByRole("combobox", { name: "Source thread" }).selectOptions(topic.id);
   await page.getByRole("textbox", { name: "Supervisor note" }).fill("Review checkpoint");
   await page.getByRole("button", { name: "Record note" }).click();
   await expect.element(page.getByRole("button", { name: "Retry same request" })).toBeVisible();
   await backToThreads();
-  await page
-    .getByRole("navigation", { name: "Project views" })
-    .getByRole("button", { name: "Inbox", exact: true })
-    .click();
+  await page.getByText("Orchestrator activity", { exact: true }).click();
+  await page.getByRole("button", { name: "Questions & history" }).click();
+  await page.getByText("Orchestrator activity", { exact: true }).click();
   await page.getByRole("button", { name: "Retry same request" }).click();
   await expect.element(page.getByRole("button", { name: "Acknowledge manually" })).toBeVisible();
   expect(journalIds).toHaveLength(2);
   expect(journalIds[0]).toBe(journalIds[1]);
-  await page.getByRole("button", { name: "Human inbox", exact: true }).click();
+  await page.getByRole("button", { name: "For you", exact: true }).click();
   await expect.element(page.getByText("Questions for you", { exact: true })).toBeVisible();
   await expect.element(page.getByText("What should we prioritize?", { exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Record answer" })).toBeDisabled();
@@ -1810,7 +1803,7 @@ it("dashboard input follows the active editor across dock changes", async () => 
   const views = page.getByRole("navigation", { name: "Project views" });
   const activityHeader = page.getByText("Orchestrator activity", { exact: true });
   await activityHeader.click();
-  for (const name of [/^Plans/, /^Inbox/, /^Queue/, /^Threads/]) {
+  for (const name of [/^Plans/, /^Queue/, /^Threads/]) {
     const tab = views.getByRole("button", { name });
     await tab.click();
     await expect.element(tab).toHaveAttribute("aria-pressed", "true");
@@ -2479,7 +2472,60 @@ it("Labs changes only the selected project’s delegation mode", async () => {
   await expect.element(mode).toHaveLength(0);
   await picker.selectOptions(JSON.stringify([ENVIRONMENT_ID, PROJECT_ID]));
   await expect.element(mode).toBeEnabled();
+  const topicPicker = page.getByRole("button", { name: "Topic agents", exact: true });
+  expect(topicPicker.element().textContent).toContain("Inherit from parent");
+  await topicPicker.click();
+  await expect.element(page.getByText("Reasoning", { exact: true }).last()).toBeVisible();
+  await page.getByPlaceholder("Search models...").fill("GPT-5.5");
+  await page.getByRole("option", { name: /GPT-5.5/ }).click();
+  await vi.waitFor(() => expect(topicPicker.element().textContent).toContain("5.5"));
+  await page.getByRole("button", { name: "Auto", exact: true }).last().click();
+  await vi.waitFor(() => expect(topicPicker.element().textContent).toContain("Auto"));
+  await page.getByRole("button", { name: "Inherit from parent", exact: true }).last().click();
+  await userEvent.keyboard("{Escape}");
+  await page.getByRole("button", { name: "Quality", exact: true }).click();
+  await page.getByRole("button", { name: "Save agent settings" }).click();
+  await vi.waitFor(() =>
+    expect(updates).toMatchObject([
+      {
+        projectId: PROJECT_ID,
+        operation: {
+          type: "agentSettings",
+          settings: {
+            profile: "quality",
+            topic: { model: null, effort: "high" },
+            qa: { effort: "high" },
+          },
+        },
+      },
+    ]),
+  );
+  updates.length = 0;
+  const maximum = page.getByRole("combobox", { name: "Delegation limit" });
+  const initial = page.getByRole("combobox", { name: "Default mode" });
+  await expect.element(initial).toHaveValue("approval-required");
+  await maximum.selectOptions("auto");
+  await initial.selectOptions("auto");
+  await maximum.selectOptions("auto-accept-edits");
+  await expect.element(initial).toHaveValue("auto-accept-edits");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(initial).toHaveValue("approval-required");
   expect(updates).toHaveLength(0);
+  await maximum.selectOptions("auto");
+  await initial.selectOptions("inherit");
+  await page.getByRole("button", { name: "Save permissions" }).click();
+  await vi.waitFor(() =>
+    expect(updates).toEqual([
+      {
+        registry: ENVIRONMENT_ID,
+        projectId: PROJECT_ID,
+        logicalId: "atlas",
+        revision: 1,
+        operation: { type: "permissionDefaults", initial: "inherit", maximum: "auto" },
+      },
+    ]),
+  );
+  updates.length = 0;
   await mode.click();
   await vi.waitFor(() =>
     expect(updates).toEqual([
@@ -2758,6 +2804,7 @@ it("dashboard loads only the missing family among 500 organized threads", async 
     .toBeVisible();
   const list = document.querySelector(".dashboard-thread-list")!;
   expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1);
+  await expect.element(page.getByRole("img", { name: "Priority 3 · High" }).first()).toBeVisible();
   const bottom = list.getBoundingClientRect().bottom;
   const visibleRows = Array.from(list.querySelectorAll("[data-dashboard-navigate]")).filter(
     (row) =>
@@ -2776,6 +2823,76 @@ it("dashboard loads only the missing family among 500 organized threads", async 
     "family requests",
     reads.length,
   );
+});
+
+it("fresh Pilot project seeds an Auto Opus 5.6 High draft without starting work", async () => {
+  const model = {
+    slug: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
+    isCustom: true,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "effort",
+          label: "Reasoning",
+          type: "select",
+          role: "reasoning",
+          currentValue: "medium",
+          options: [
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    }),
+  };
+  using _environment = installFakeEnvironment([], {
+    projectDashboard: true,
+    pilotProjectDefaults: true,
+    settings: {
+      providerInstances: {
+        claudeAgent: {
+          driver: "claudeAgent",
+          enabled: true,
+          config: { customModels: [{ slug: model.slug, name: model.name }] },
+        },
+      },
+    },
+    providers: [CODEX_PROVIDER, { ...CLAUDE_PROVIDER, models: [...CLAUDE_PROVIDER.models, model] }],
+  });
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () => Stream.make(null));
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByTestId("composer-editor").first()).toBeVisible();
+  await page.viewport(1440, 900);
+  await expect.element(page.getByRole("button", { name: /opus.*5[.-]6.*high/i })).toBeVisible();
+  const id = DraftId.make(
+    PROJECT_COORDINATOR_PREFIX + "draft:" + JSON.stringify([ENVIRONMENT_ID, PROJECT_ID]),
+  );
+  const store = useComposerDraftStore.getState();
+  expect(store.getDraftSession(id)?.runtimeMode).toBe("auto");
+  await page.getByRole("button", { name: /opus.*5[.-]6.*high/i }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Permissions: Auto", exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(
+    store.getComposerDraft(id)?.modelSelectionByProvider[ProviderInstanceId.make("claudeAgent")]
+      ?.options,
+  ).toEqual([
+    { id: "effort", value: "high" },
+    { id: "fastMode", value: false },
+    { id: "ultracode", value: false },
+  ]);
+  expect(dispatchedCommands()).toHaveLength(0);
 });
 
 it("projects home opens after import without a draft and keeps explicit project navigation", async () => {
@@ -2798,6 +2915,23 @@ it("projects home opens after import without a draft and keeps explicit project 
   await expect
     .element(page.getByRole("button", { name: "Quick thread", exact: true }))
     .toBeVisible();
+  const recycleProject = vi.fn(async () => false);
+  using _pilot = stubGlobal("desktopBridge", {
+    recycleProject,
+    getLocalEnvironmentBootstraps: () => [],
+  });
+  const searchProjects = page.getByRole("searchbox", { name: "Search projects and quick threads" });
+  await searchProjects.fill("missing-project");
+  await expect.element(page.getByRole("link", { name: /Connected/ })).toHaveLength(0);
+  await searchProjects.fill("");
+  await page.getByRole("button", { name: /Delete project and files for/ }).click();
+  expect(recycleProject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: PROJECT_ID,
+      environmentId: ENVIRONMENT_ID,
+      root: expect.any(String),
+    }),
+  );
   const selector = 'a[href="/dashboard/' + ENVIRONMENT_ID + "/" + PROJECT_ID + '"]';
   await expect.poll(() => document.querySelector(selector) !== null).toBe(true);
   expect(router.state.location.pathname).toBe("/");

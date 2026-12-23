@@ -1,10 +1,12 @@
 import { assert, it } from "vite-plus/test";
 import {
   ProjectId,
+  ProviderInstanceId,
   EnvironmentId,
   type ServerProvider,
   type ProjectOwnership,
 } from "@t3tools/contracts";
+import { pilotCoordinatorModel } from "@t3tools/shared/projectCoordinator";
 import { importAssignment } from "./importCoordinator";
 const id = ProjectId.make("home"),
   registry = EnvironmentId.make("device");
@@ -70,4 +72,40 @@ it("resumes the saved effort and recognizes a member covered by the owner", () =
       { ...provider, models: provider.models.map((m) => ({ ...m, isLegacy: true })) },
     ]),
   );
+});
+
+it("prefers signed-in Opus 5.6 High in Pilot only and keeps other defaults intact", () => {
+  const claude = {
+    ...provider,
+    driver: "claudeAgent",
+    instanceId: ProviderInstanceId.make("claude"),
+    models: [
+      {
+        slug: "claude-opus-5-6",
+        capabilities: {
+          optionDescriptors: [
+            { id: "effort", type: "select", options: [{ id: "max" }, { id: "high" }] },
+          ],
+        },
+      },
+    ],
+  } as unknown as ServerProvider;
+  const available = [provider, claude];
+  assert.deepEqual(pilotCoordinatorModel(available), {
+    model: "claude-opus-5-6",
+    instanceId: ProviderInstanceId.make("claude"),
+    options: [
+      { id: "effort", value: "high" },
+      { id: "fastMode", value: false },
+      { id: "ultracode", value: false },
+    ],
+  });
+  assert.isUndefined(pilotCoordinatorModel([{ ...claude, enabled: false }]));
+  assert.deepEqual(importAssignment(null, id, registry, undefined, available, true), {
+    model: "claude-opus-5-6",
+    instanceId: ProviderInstanceId.make("claude"),
+    effort: "high",
+    runtimeMode: "auto",
+  });
+  assert.include(importAssignment(null, id, registry, undefined, available), { model: "small" });
 });

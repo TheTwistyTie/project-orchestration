@@ -15,6 +15,8 @@ export const ProjectKnowledgeRefresh = Schema.Struct({
   revision: NonNegativeInt,
   automatic: Schema.Boolean,
   instanceId: Schema.NullOr(ProviderInstanceId),
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  effort: Schema.optionalKey(Schema.Literals(["low", "medium", "high"])),
 });
 export type ProjectKnowledgeRefresh = typeof ProjectKnowledgeRefresh.Type;
 export const ProjectKnowledgeRevision = Schema.Struct({
@@ -194,7 +196,7 @@ const PlanDraft = Schema.Struct({
   kind: TopicKind,
 });
 export const ProjectPermissionDefaults = Schema.Struct({
-  initial: RuntimeMode,
+  initial: Schema.Union([RuntimeMode, Schema.Literal("inherit")]),
   maximum: RuntimeMode,
 });
 export const ProjectPlan = Schema.Struct({
@@ -237,6 +239,7 @@ export const ProjectPlan = Schema.Struct({
   ),
   approval: Schema.optionalKey(
     Schema.Struct({
+      maximumMode: Schema.optionalKey(RuntimeMode),
       actor: Schema.String,
       device: Schema.String,
       at: Schema.String,
@@ -246,6 +249,7 @@ export const ProjectPlan = Schema.Struct({
   ...PlanDraft.fields,
   id: ThreadId,
   coordinator: ThreadId,
+  modelReason: Schema.optionalKey(Schema.String),
   modelSelection: ModelSelection,
   status: Schema.Literals(["proposed", "approved", "created", "submitted"]),
   version: Schema.Literal(1),
@@ -258,17 +262,72 @@ const FailureReview = Schema.Struct({
   outcome: Schema.Literals(["failed", "interrupted", "cancelled", "unavailable"]),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(400)),
 });
+export const ProjectAutoTarget = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(320)),
+});
+export const ProjectOutline = Schema.Struct({
+  title: PlanDraft.fields.title,
+  sections: Schema.Array(
+    Schema.Struct({
+      title: PlanDraft.fields.title,
+      objective: PlanDraft.fields.objective,
+      after: Schema.optionalKey(Schema.Array(NonNegativeInt).check(Schema.isMaxLength(16))),
+      dependsOn: PlanDraft.fields.dependsOn,
+      priority: Schema.optionalKey(TopicPriority),
+      kind: Schema.optionalKey(TopicKind),
+      autoTarget: Schema.optionalKey(ProjectAutoTarget),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+});
+const AgentChoice = Schema.Struct({
+  auto: Schema.optionalKey(Schema.Boolean),
+  model: Schema.NullOr(ModelSelection),
+  effort: Schema.Literals(["inherit", "low", "medium", "high"]),
+});
+export const ProjectAgentSettings = Schema.Struct({
+  profile: Schema.Literals(["balanced", "performance", "quality", "economy", "custom"]),
+  topic: AgentChoice,
+  worker: AgentChoice,
+  reviewer: AgentChoice,
+  qa: AgentChoice,
+  grouping: Schema.Boolean,
+  subagents: Schema.Boolean,
+  parallel: Schema.Boolean,
+  independentReview: Schema.Boolean,
+  visuals: Schema.Boolean,
+  implement: Schema.Boolean,
+  reports: Schema.Literals(["milestones", "detailed", "completion"]),
+  workspace: Schema.Literals(["auto", "shared", "worktree"]),
+  individualApprovals: Schema.optionalKey(Schema.Boolean),
+  planning: Schema.Literals(["discuss", "propose"]),
+});
+export type ProjectAgentSettings = typeof ProjectAgentSettings.Type;
 export const ProjectPlanRequest = Schema.Struct({
   projectId: ProjectId,
   registry: EnvironmentId,
   logicalId: TrimmedNonEmptyString,
   revision: NonNegativeInt,
   operation: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("agentSettings"), settings: ProjectAgentSettings }),
+    Schema.Struct({ type: Schema.Literal("outline"), outline: ProjectOutline }),
+    Schema.Struct({
+      type: Schema.Literal("approveOutline"),
+      version: NonNegativeInt,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("discardOutline"),
+      version: NonNegativeInt,
+    }),
+    Schema.Struct({ type: Schema.Literal("approveSet"), ids: Schema.Array(ThreadId) }),
+    Schema.Struct({ type: Schema.Literal("notifyApproval"), id: ThreadId }),
     Schema.Struct({ type: Schema.Literal("withdrawReview"), revision: NonNegativeInt }),
     Schema.Struct({ type: Schema.Literal("resolveFailure"), ...FailureReview.fields }),
     Schema.Struct({
       type: Schema.Literal("propose"),
       draft: PlanDraft,
+      autoTarget: Schema.optionalKey(ProjectAutoTarget),
       includeBrief: Schema.optionalKey(Schema.Boolean),
     }),
     Schema.Struct({
@@ -328,6 +387,7 @@ export const ProjectOwnership = Schema.Struct({
       }),
     ),
   ),
+  agentSettings: Schema.optionalKey(ProjectAgentSettings),
   permissionDefaults: Schema.optionalKey(
     Schema.Struct({
       ...ProjectPermissionDefaults.fields,
@@ -362,6 +422,9 @@ export const ProjectOwnership = Schema.Struct({
         dependencies: Schema.Array(ThreadId),
       }),
     ),
+  ),
+  outline: Schema.optionalKey(
+    Schema.Struct({ ...ProjectOutline.fields, coordinator: ThreadId, version: NonNegativeInt }),
   ),
   plans: Schema.optionalKey(Schema.Array(ProjectPlan)),
   decisionLog: Schema.optionalKey(Schema.Array(ProjectDecision)),

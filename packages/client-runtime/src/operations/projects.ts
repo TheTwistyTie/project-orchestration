@@ -387,7 +387,12 @@ export function getNewProjectRepository(
   workspaceRoot: string,
 ): string {
   const folderName = workspaceRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-  return target.owner ? `${target.owner}/${folderName}` : folderName;
+  const repository = /[\\/]T3-Improvements[\\/]pilot-i[\\/]state[\\/]projects[\\/][^\\/]+$/iu.test(
+    workspaceRoot,
+  )
+    ? folderName.replace(/--[a-f0-9]{16}(?:-\d+)?$/u, "")
+    : folderName;
+  return target.owner ? `${target.owner}/${repository}` : repository;
 }
 
 export function getCloneDestinationBrowsePath(input: {

@@ -1,3 +1,4 @@
+import { readPermissionDescendants } from "../project/ProjectCapacity.ts";
 import { topicNotice, type TopicNotice } from "../project/TopicDelivery.ts";
 import { coordinatorContext } from "../project/CoordinatorContext.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
@@ -956,6 +957,10 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread, ProjectionStoreV2Error>;
   /** Like getThread, but a missing thread is null, so an expected miss is not an error span. */
+  readonly permissionDescendants: (
+    projectId: ProjectId,
+    threadId: ThreadId,
+  ) => Effect.Effect<readonly ThreadId[], ProjectionStoreV2Error>;
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
@@ -8552,6 +8557,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       },
     );
 
+    const permissionDescendants: ProjectionStoreV2Shape["permissionDescendants"] = (
+      projectId,
+      threadId,
+    ) =>
+      readPermissionDescendants(sql, projectId, threadId).pipe(
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
     const findThread: ProjectionStoreV2Shape["findThread"] = Effect.fn(
       "ProjectionStore.findThread",
     )(selectThread);
@@ -14152,6 +14164,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
       ),
       getThread: readOnReader(getThread),
+      permissionDescendants: readOnReader(permissionDescendants),
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),

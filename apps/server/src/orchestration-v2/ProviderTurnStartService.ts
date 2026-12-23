@@ -1,4 +1,3 @@
-import { isCoordinatorCandidate } from "../project/CoordinatorContext.ts";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import {
   classifyCodexManagedError,
@@ -1991,15 +1990,16 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const brief =
-        (providerMessage.senderThreadId
-          ? !isCoordinatorCandidate(projection.thread.id)
-          : isCoordinatorCandidate(projection.thread.id)) &&
+        (eligibleReply(providerMessage) ||
+          (providerMessage.createdBy === "agent" &&
+            !!providerMessage.senderThreadId &&
+            !providerMessage.scheduledTaskId) ||
+          (providerMessage.id.startsWith("plan-start:") && !providerMessage.scheduledTaskId)) &&
         !projection.thread.guestShare &&
         !goalCommand &&
         !isProviderCommand(providerMessage) &&
         !compactionMessageIds().has(run.userMessageId) &&
         (!manualResume || unsentResumeMessage !== undefined) &&
-        eligibleReply(providerMessage) &&
         !providerMessage.linkedSender
           ? yield* projectionStore
               .coordinatorContext(

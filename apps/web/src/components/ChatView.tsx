@@ -1334,7 +1334,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadErrorIsServerRuntimeError =
     localServerError === null && visibleThreadError === serverRuntime?.lastError;
   const defaultRuntimeMode = threadId.startsWith(PROJECT_COORDINATOR_PREFIX)
-    ? "approval-required"
+    ? (draftThread?.runtimeMode ?? "approval-required")
     : resolveProjectSettings(settings, activeThread?.projectId ?? null).settings.defaultRuntimeMode;
   const shareSettings = isServerThread && !queuedRunEdit.isEditing;
   const permissionChange = usePermissionChanges((state) => state.get(routeThreadKey));
@@ -4749,6 +4749,7 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {dashboardChat && !isWorking && slots?.planReview}
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       topics={dashboardChat ? (slots?.approvals ?? []) : []}

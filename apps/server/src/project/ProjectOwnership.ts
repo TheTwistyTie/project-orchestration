@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts";
 import {
   coordinatorReasoning,
+  pilotAgentDefaults,
   eligibleCoordinatorProviders,
 } from "@t3tools/shared/projectCoordinator";
 import * as Queue from "effect/Queue";
@@ -111,9 +112,18 @@ export function makeProjectOwnership<E>(
       const defaults =
         !current && pilot
           ? {
+              agentSettings: pilotAgentDefaults(),
+              permissionDefaults: {
+                initial: "inherit" as const,
+                maximum: "auto" as const,
+                actor: identity?.actor ?? "pilot",
+                device: identity?.device ?? registry,
+                at: DateTime.formatIso(yield* DateTime.now),
+                revision: 1,
+              },
               capacity: {
-                limit: 1 as const,
-                agents: "off" as const,
+                limit: 4 as const,
+                agents: "topics" as const,
                 actor: identity?.actor ?? "pilot",
                 device: identity?.device ?? registry,
                 at: DateTime.formatIso(yield* DateTime.now),
@@ -479,7 +489,7 @@ export function makeProjectOwnership<E>(
   ) {
     const { projectId } = input;
     if (input.registry !== registry) return yield* reject("Registry mismatch.");
-    const runtimeMode = input.runtimeMode ?? "approval-required";
+    const runtimeMode = input.runtimeMode ?? (pilot ? "auto" : "approval-required");
     const provider = eligibleCoordinatorProviders(yield* catalog, runtimeMode).find(
       (p) => p.instanceId === input.instanceId,
     );

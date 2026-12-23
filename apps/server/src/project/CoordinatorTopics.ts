@@ -1,6 +1,9 @@
 import {
   ThreadId,
   ProjectOwnershipError,
+  ProjectAutoTarget,
+  ProjectOutline,
+  type ServerProvider,
   type ProjectId,
   type EnvironmentId,
   type OrchestrationV2ServerCommand,
@@ -11,8 +14,30 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { makeProjectOwnership } from "./ProjectOwnership.ts";
 
+import { oversight } from "./ProjectOversight.ts";
+import { evaluateObjectives } from "./ProjectObjectives.ts";
+
+export const GoalInput = Schema.Struct({
+  action: Schema.Literals(["goals", "complete"]),
+  id: Schema.optionalKey(ThreadId),
+  run: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export const GoalOutput = Schema.Struct({
+  goals: Schema.Array(
+    Schema.Struct({
+      id: ThreadId,
+      run: Schema.NullOr(Schema.String),
+      objective: Schema.String,
+      done: Schema.Boolean,
+      reviewable: Schema.Boolean,
+      blockers: Schema.Array(ThreadId),
+    }),
+  ),
+});
 export const TopicInput = Schema.Struct({
-  action: Schema.Literals(["list", "propose", "create"]),
+  autoTarget: Schema.optionalKey(ProjectAutoTarget),
+  outline: Schema.optionalKey(ProjectOutline),
+  action: Schema.Literals(["list", "outline", "propose", "create"]),
   title: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   objective: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(4000))),
   priority: Schema.optionalKey(Schema.Literals([2, 3, 4, 5])),
@@ -21,10 +46,12 @@ export const TopicInput = Schema.Struct({
   dependsOn: Schema.optionalKey(Schema.Array(ThreadId).check(Schema.isMaxLength(16))),
 });
 export const TopicOutput = Schema.Struct({
+  outline: Schema.optionalKey(ProjectOutline),
   plans: Schema.Array(
     Schema.Struct({
       id: ThreadId,
       title: Schema.String,
+      objective: Schema.String,
       kind: Schema.String,
       status: Schema.String,
       priority: Schema.Number,
@@ -34,15 +61,16 @@ export const TopicOutput = Schema.Struct({
   next: Schema.String,
 });
 const deny = (message: string) => new ProjectOwnershipError({ message });
-export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
+export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E, P = never>(
   sql: SqlClient.SqlClient,
   registry: EnvironmentId,
   projectId: ProjectId,
   caller: ThreadId,
-  input: typeof TopicInput.Type,
+  input: typeof TopicInput.Type | typeof GoalInput.Type,
   dispatch: (
     command: Extract<OrchestrationV2ServerCommand, { type: "thread.create" }>,
   ) => Effect.Effect<unknown, E>,
+  catalog?: Effect.Effect<readonly ServerProvider[], P>,
 ) {
   const service = makeProjectOwnership(sql, registry, Effect.succeed({}));
   const state = yield* service.read(projectId);
@@ -57,6 +85,32 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
   const ref = { registry, logicalId: state.logicalId, projectId, revision: state.revision };
   const identity = { actor: "coordinator:" + caller, device: registry };
   const plans = (state.plans ?? []).filter((p) => p.coordinator === caller);
+  if (input.action === "goals" || input.action === "complete") {
+    const signals = yield* oversight(sql, state).pipe(
+      Effect.mapError(() => deny("Cannot verify topic results.")),
+    );
+    const goals = evaluateObjectives(state, signals).map((g) => ({
+      id: g.id,
+      run: signals.find((s) => s.id === g.id)?.run ?? null,
+      objective: state.plans?.find((p) => p.id === g.id)?.objective ?? "",
+      done: g.accepted,
+      reviewable: g.canAccept,
+      blockers: g.blockers,
+    }));
+    if (input.action === "goals") return { goals };
+    const goal = goals.find((g) => g.id === input.id);
+    if (!goal || !input.run || goal.run !== input.run || (!goal.done && !goal.reviewable))
+      return yield* deny("Review the latest successful topic result and clear blockers first.");
+    if (!goal.done) {
+      yield* service.plan(
+        { ...ref, operation: { type: "accept", id: goal.id, run: input.run } },
+        dispatch,
+        undefined,
+        identity,
+      );
+    }
+    return { goals: [{ ...goal, done: true, reviewable: false }] };
+  }
   const summarize = ({
     id,
     title,
@@ -64,20 +118,48 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
     status,
     priority,
     dependsOn,
+    objective,
   }: NonNullable<typeof state.plans>[number]) => ({
     id,
     title,
     kind,
     status,
     priority,
+    objective,
     dependsOn: dependsOn ?? [],
   });
+  if (input.action === "outline") {
+    if (!input.outline) return yield* deny("Provide one complete outline.");
+    yield* service.plan(
+      { ...ref, operation: { type: "outline", outline: input.outline } },
+      dispatch,
+      undefined,
+      identity,
+      undefined,
+      undefined,
+      undefined,
+      catalog,
+    );
+    return {
+      plans: [],
+      next: "One draft saved. No topics created. Present the whole plan and each section in chat. Invite corrections or one approval in chat and end the turn.",
+    };
+  }
   if (input.action === "list")
     return {
+      ...(state.outline?.coordinator === caller ? { outline: state.outline } : {}),
       plans: plans.map(summarize),
       next: "Use propose for a new plan. Only operator-approved plans can be created.",
     };
   if (input.action === "propose") {
+    if (state.agentSettings && !state.agentSettings.individualApprovals && !state.capacity?.manual)
+      return yield* deny(
+        "Use action outline to draft or revise the whole plan in chat before tasking.",
+      );
+    if (state.outline)
+      return yield* deny(
+        "Revise the whole draft with action outline. Do not split it before approval.",
+      );
     const { title, objective, kind, priority } = input;
     if (!title || !objective || !kind || !priority || input.id !== undefined)
       return yield* deny("Supply title, objective, kind and priority 2–5.");
@@ -94,7 +176,9 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
         (match.dependsOn?.length ?? 0) !== (input.dependsOn?.length ?? 0) ||
         match.dependsOn?.some((id, index) => input.dependsOn?.[index] !== id)
       )
-        return yield* deny("A different plan has this title. Review it in Topic plans.");
+        return yield* deny(
+          "A different plan has this title. Review the draft in orchestrator chat.",
+        );
       return {
         plans: [summarize(match)],
         next: "Existing plan returned. Do not create a substitute thread.",
@@ -117,6 +201,7 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
         ...ref,
         operation: {
           type: "propose",
+          ...(input.autoTarget ? { autoTarget: input.autoTarget } : {}),
           draft: {
             title,
             objective,
@@ -129,14 +214,19 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
       dispatch,
       undefined,
       identity,
+      undefined,
+      undefined,
+      undefined,
+      catalog,
     );
     const item = result.plans?.at(-1);
     if (!item) return yield* deny("Refresh Topic plans before retrying.");
     return {
       plans: [summarize(item)],
-      next: "Ask the user to approve in Topic plans. Chat alone does not mark a plan approved.",
+      next: "Stage all remaining proposals now using returned IDs for dependencies. Then show all segments in full in chat and request approval there and end your turn. Approval queues a notice.",
     };
   }
+  if (input.action !== "create") return yield* deny("Invalid topic action.");
   if (
     !input.id ||
     input.title ||
@@ -149,7 +239,7 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E>(
   const plan = plans.find((p) => p.id === input.id);
   if (!plan) return yield* deny("No matching plan for this coordinator.");
   if (plan.status === "proposed" || !plan.approval)
-    return yield* deny("The user must approve this plan in Topic plans first.");
+    return yield* deny("The user must approve this plan in orchestrator chat first.");
   if (plan.status !== "approved")
     return { plans: [summarize(plan)], next: "Already created. No new thread was started." };
   if (plan.brief)

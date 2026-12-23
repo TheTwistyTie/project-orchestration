@@ -1,6 +1,10 @@
+import { agentPreset, effectiveWorkerLimit } from "@t3tools/shared/projectCoordinator";
+import { approvalNotice } from "./TopicDelivery.ts";
+import { coordinatorTopics } from "./CoordinatorTopics.ts";
 import * as Schema from "effect/Schema";
 import {
   initialMode,
+  permissionDescendants,
   checkCapacity,
   checkAgent,
   admission,
@@ -390,6 +394,135 @@ const activateInput = {
   automaticSummary: true,
   revision: 1,
 };
+it.effect("validates role defaults on the owner and captures the model once per proposal", () =>
+  Effect.gen(function* () {
+    const sql = yield* setup;
+    const service = makeProjectOwnership(sql, registry, directory());
+    const { logicalId } = yield* service.change(register);
+    const state = yield* service.activate(
+      { ...activateInput, logicalId },
+      Effect.succeed([provider]),
+      () => Effect.void,
+    );
+    const settings = agentPreset("economy");
+    const topic = {
+      model: {
+        instanceId: provider.instanceId,
+        model: "demo",
+        options: [{ id: "bad", value: true }],
+      },
+      effort: "medium" as const,
+    };
+    const base = { logicalId, projectId: home, registry, revision: state.revision };
+    const configure = (model: string) =>
+      service.plan(
+        {
+          ...base,
+          operation: {
+            type: "agentSettings",
+            settings: { ...settings, topic: { ...topic, model: { ...topic.model, model } } },
+          },
+        },
+        () => Effect.die("dispatch"),
+        undefined,
+        { actor: "owner", device: "pc" },
+        undefined,
+        undefined,
+        undefined,
+        Effect.succeed([provider]),
+      );
+    yield* Effect.flip(configure("missing"));
+    const saved = yield* configure("demo");
+    assert.equal(effectiveWorkerLimit(saved), 1);
+    assert.equal((yield* service.read(home))?.agentSettings?.profile, "economy");
+    yield* Effect.flip(configure("demo"));
+    const proposed = yield* service.plan(
+      {
+        ...base,
+        revision: saved.revision,
+        operation: {
+          type: "propose",
+          draft: { title: "Agent tests", objective: "verify", kind: "task", priority: 3 },
+        },
+      },
+      () => Effect.die("dispatch"),
+    );
+    assert.deepEqual(proposed.plans?.[0]?.modelSelection.options, [
+      { id: "reasoningEffort", value: "medium" },
+    ]);
+    assert.equal(proposed.plans?.[0]?.status, "proposed");
+    const automatic = yield* service.plan(
+      {
+        ...base,
+        revision: proposed.revision,
+        operation: {
+          type: "agentSettings",
+          settings: {
+            ...settings,
+            individualApprovals: true,
+            topic: { model: null, auto: true, effort: "medium" },
+          },
+        },
+      },
+      () => Effect.die("dispatch"),
+      undefined,
+      { actor: "owner", device: "pc" },
+      undefined,
+      undefined,
+      undefined,
+      Effect.succeed([provider]),
+    );
+    const proposeAuto = (model?: string) =>
+      coordinatorTopics(
+        sql,
+        registry,
+        home,
+        automatic.coordinator!.threadId,
+        {
+          action: "propose",
+          title: "Auto topic",
+          objective: "test rendering",
+          priority: 3,
+          kind: "task",
+          ...(model
+            ? {
+                autoTarget: {
+                  model,
+                  providerInstanceId: provider.instanceId,
+                  reason: "Supports required tools",
+                },
+              }
+            : {}),
+        },
+        () => Effect.die("dispatch"),
+        Effect.succeed([provider]),
+      );
+    yield* Effect.flip(proposeAuto());
+    yield* Effect.flip(proposeAuto("missing"));
+    yield* proposeAuto("demo");
+    const result = (yield* service.read(home))?.plans?.at(-1);
+    assert.equal(result?.modelReason, "Supports required tools");
+    assert.equal(result?.modelSelection.model, "demo");
+    assert.equal(result?.status, "proposed");
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+it.effect.each(["auto", "approval-required"] as const)(
+  "Pilot activates %s with inherited worker permissions",
+  (mode) =>
+    Effect.gen(function* () {
+      const sql = yield* setup;
+      const service = makeProjectOwnership(sql, registry, directory(), undefined, true);
+      const { logicalId } = yield* service.change(register);
+      const result = yield* service.activate(
+        { ...activateInput, logicalId, ...(mode === "auto" ? {} : { runtimeMode: mode }) },
+        Effect.succeed([provider]),
+        (command) => Effect.sync(() => assert.equal(command.runtimeMode, mode)),
+      );
+      assert.equal(result.coordinator?.runtimeMode, mode);
+      assert.equal(initialMode(result, mode), mode);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 it.effect("resumes a lost thread creation reply with a single stable supervised binding", () =>
   Effect.gen(function* () {
     const sql = yield* setup;
@@ -1383,6 +1516,203 @@ it.effect("reports queued work by owner and separates held waits from active wor
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect(
+  "approves a staged graph once, without granting future scope or skipping prerequisites",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* setup;
+      const service = makeProjectOwnership(sql, registry, directory());
+      const { logicalId } = yield* service.change(register);
+      const state = yield* service.activate(
+        { ...activateInput, logicalId },
+        Effect.succeed([provider]),
+        () => Effect.void,
+      );
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, payload_json TEXT, runtime_mode TEXT, deleted_at TEXT, archived_at TEXT)`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES(${state.coordinator!.threadId},${home},'{}','auto',NULL,NULL)`;
+      const base = { registry, projectId: home, logicalId };
+      const never = () => Effect.die("unexpected dispatch");
+      const actor = { actor: "owner", device: "pc" };
+      const stage = (revision: number, title: string, dependsOn: ThreadId[] = []) =>
+        service.plan(
+          {
+            ...base,
+            revision,
+            operation: {
+              type: "propose",
+              draft: { title, objective: title, priority: 3, kind: "task", dependsOn },
+            },
+          },
+          never,
+        );
+      const first = yield* stage(state.revision, "Engine");
+      const a = first.plans![0]!.id;
+      const second = yield* stage(first.revision, "Terrain", [a]);
+      const b = second.plans![1]!.id;
+      const approve = (revision: number, ids: ThreadId[]) =>
+        service.plan(
+          { ...base, revision, operation: { type: "approveSet", ids } },
+          never,
+          undefined,
+          actor,
+        );
+      yield* Effect.flip(approve(first.revision, [a]));
+      yield* Effect.flip(approve(second.revision, [b]));
+      yield* Effect.flip(approve(second.revision, [a, a]));
+      yield* Effect.flip(
+        service.plan(
+          { ...base, revision: second.revision, operation: { type: "discard", id: a } },
+          never,
+        ),
+      );
+      const approved = yield* approve(second.revision, [a, b]);
+      assert.deepEqual(
+        approved.plans?.map((p) => p.status),
+        ["approved", "approved"],
+      );
+      const wake = approvalNotice(approved, a)!;
+      assert.equal(wake.threadId, state.coordinator!.threadId);
+      assert.equal(wake.dispatchMode?.type, "queue_after_active");
+      assert.equal(wake.commandId, approvalNotice(approved, b)?.commandId);
+      yield* Effect.flip(approve(second.revision, [a, b]));
+      const settings = yield* service.plan(
+        {
+          ...base,
+          revision: approved.revision,
+          operation: {
+            type: "agentSettings",
+            settings: { ...agentPreset("balanced"), individualApprovals: true },
+          },
+        },
+        never,
+        undefined,
+        actor,
+        undefined,
+        undefined,
+        undefined,
+        Effect.succeed([provider]),
+      );
+      const extra = yield* stage(settings.revision, "New scope");
+      assert.equal(extra.plans?.at(-1)?.status, "proposed");
+      assert.isUndefined(approvalNotice(extra, extra.plans!.at(-1)!.id));
+      assert.equal(approvalNotice(extra, a)?.commandId, wake.commandId);
+      const later = yield* stage(extra.revision, "More scope");
+      const c = extra.plans!.at(-1)!.id;
+      yield* Effect.flip(approve(later.revision, [c, later.plans!.at(-1)!.id]));
+      const single = yield* approve(later.revision, [c]);
+      assert.equal(single.plans?.at(-1)?.status, "proposed");
+      assert.notEqual(approvalNotice(single, c)?.commandId, wake.commandId);
+      const elevated = yield* service.plan(
+        {
+          ...base,
+          revision: single.revision,
+          operation: { type: "permissionDefaults", initial: "inherit", maximum: "auto" },
+        },
+        never,
+        undefined,
+        actor,
+      );
+      const blocked = yield* Effect.flip(
+        service.plan(
+          { ...base, revision: elevated.revision, operation: { type: "create", id: a } },
+          never,
+          undefined,
+          actor,
+        ),
+      );
+      assert.match(blocked.message, /Permissions increased/);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET runtime_mode='approval-required'`;
+      const create = (id: ThreadId) =>
+        coordinatorTopics(
+          sql,
+          registry,
+          home,
+          state.coordinator!.threadId,
+          { action: "create", id },
+          (cmd) =>
+            sql`INSERT INTO orchestration_v2_projection_threads VALUES(${cmd.threadId},${home},'{}','approval-required',NULL,NULL)`,
+        );
+      yield* Effect.flip(create(b));
+      yield* create(a);
+      yield* create(b);
+      yield* create(b);
+      const linked = yield* service.read(home);
+      assert.deepEqual(linked?.topics?.rows.find((t) => t.id === b)?.dependsOn, [a]);
+      assert.lengthOf(linked!.topics!.rows, 2);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "replaces a single chat outline and creates linked segments only on current approval",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* setup;
+      const service = makeProjectOwnership(sql, registry, directory());
+      const { logicalId } = yield* service.change(register);
+      const initial = yield* service.activate(
+        { ...activateInput, logicalId },
+        Effect.succeed([provider]),
+        () => Effect.void,
+      );
+      const never = () => Effect.die("no dispatch before approval");
+      const draft = (objective: string, after = 1) =>
+        coordinatorTopics(
+          sql,
+          registry,
+          home,
+          initial.coordinator!.threadId,
+          {
+            action: "outline",
+            outline: {
+              title: "Valley",
+              sections: [
+                { title: "Renderer", objective },
+                { title: "Export", objective: "PNG", after: [after] },
+              ],
+            },
+          },
+          never,
+        );
+      yield* Effect.flip(draft("bad", 2));
+      yield* draft("Original");
+      const before = (yield* service.read(home))!;
+      yield* draft("Corrected");
+      const revised = (yield* service.read(home))!;
+      assert.isEmpty(revised.plans ?? []);
+      assert.isEmpty(revised.topics?.rows ?? []);
+      assert.equal(revised.outline?.sections[0]?.objective, "Corrected");
+      const approve = (version: number) =>
+        service.plan(
+          {
+            projectId: home,
+            registry,
+            logicalId,
+            revision: revised.revision,
+            operation: { type: "approveOutline", version },
+          },
+          never,
+          undefined,
+          { actor: "owner", device: "pc" },
+        );
+      yield* Effect.flip(approve(before.outline!.version));
+      const approved = yield* approve(revised.outline!.version);
+      assert.isUndefined(approved.outline);
+      assert.deepEqual(
+        approved.plans?.map((p) => [p.objective, p.status]),
+        [
+          ["Corrected", "approved"],
+          ["PNG", "approved"],
+        ],
+      );
+      const [a, b] = approved.plans!;
+      assert.deepEqual(b!.dependsOn, [a!.id]);
+      assert.equal(
+        approvalNotice(approved, a!.id)?.commandId,
+        approvalNotice(approved, b!.id)?.commandId,
+      );
+      yield* Effect.flip(approve(revised.outline!.version));
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
 it.effect("binds approval to a revision and retries creation with a single supervised topic", () =>
   Effect.gen(function* () {
     const sql = yield* setup;
@@ -1501,6 +1831,23 @@ it.effect("binds approval to a revision and retries creation with a single super
     );
     const resumed = yield* service.plan(settings, never, never, actor);
     assert.equal(resumed.permissionDefaults?.maximum, "auto");
+    const inherited = {
+      ...resumed,
+      permissionDefaults: { ...resumed.permissionDefaults!, initial: "inherit" as const },
+    };
+    assert.equal(initialMode(inherited, "full-access"), "auto");
+    assert.equal(initialMode(inherited, "approval-required"), "approval-required");
+    assert.equal(initialMode(inherited, "auto-accept-edits"), "auto-accept-edits");
+    const child = ThreadId.make("nested-child");
+    assert.deepEqual(
+      permissionDescendants(inherited, coordinator, [
+        { id: child, parent: id, managed: 0 },
+        { id, parent: coordinator, managed: 0 },
+        { id: ThreadId.make("separate"), parent: null, managed: 0 },
+        { id: ThreadId.make("provider"), parent: id, managed: 1 },
+      ]),
+      [id, child],
+    );
     assert.equal(initialMode(resumed, "auto"), "auto-accept-edits");
     assert.equal(initialMode(resumed, "approval-required"), "approval-required");
     yield* Effect.flip(service.plan(settings, never, never, actor));
@@ -1641,8 +1988,15 @@ it.effect("binds approval to a revision and retries creation with a single super
         who,
       ),
     );
-    const accepted = yield* service.plan(accept, never, never, who);
-    assert.equal(accepted.objectives?.[0]?.actor, who.actor);
+    const complete = (caller: ThreadId, run: string) =>
+      coordinatorTopics(sql, registry, home, caller, { action: "complete", id, run }, never);
+    yield* Effect.flip(complete(id, "done"));
+    yield* Effect.flip(complete(coordinator, "previous"));
+    yield* complete(coordinator, "done");
+    const accepted = (yield* service.read(home))!;
+    assert.equal(accepted.objectives?.[0]?.actor, "coordinator:" + coordinator);
+    yield* complete(coordinator, "done");
+    assert.equal((yield* service.read(home))?.revision, accepted.revision);
     check = checkPrerequisites(sql, accepted, [id]);
     yield* check;
     yield* sql`INSERT INTO orchestration_v2_projection_subagents VALUES(${id},'running',null,'done','{}','native','attempt-1')`;
@@ -1660,6 +2014,7 @@ it.effect("binds approval to a revision and retries creation with a single super
       who,
     );
     assert.equal(reopened.objectives?.at(-1)?.accepted, false);
+    yield* Effect.flip(complete(coordinator, "done"));
     yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET status='resolved'`;
     yield* Effect.flip(checkPrerequisites(sql, reopened, [id]));
     yield* sql`INSERT INTO orchestration_v2_projection_runs(thread_id,ordinal,status,run_id) VALUES(${id},2,'failed','later')`;
@@ -1743,17 +2098,40 @@ it.effect.each([
     const registration = yield* service.change({ ...register, action });
     const stored = yield* service.read(home);
     if (!pilot) {
+      assert.isUndefined(registration.agentSettings);
       assert.isUndefined(registration.capacity);
       assert.isUndefined(stored?.capacity);
       return;
     }
-    assert.equal(registration.capacity?.limit, 1);
-    assert.equal(stored?.capacity?.agents, "off");
+    assert.equal(stored?.permissionDefaults?.initial, "inherit");
+    assert.equal(initialMode(registration, "auto"), "auto");
+    assert.equal(initialMode(registration, "full-access"), "auto");
+    assert.equal(registration.capacity?.limit, 4);
+    assert.equal(stored?.capacity?.agents, "topics");
+    assert.include(stored?.agentSettings, {
+      profile: "quality",
+      grouping: true,
+      subagents: true,
+      parallel: true,
+      independentReview: true,
+      visuals: true,
+      implement: false,
+      planning: "discuss",
+      reports: "detailed",
+      workspace: "auto",
+    });
+    for (const role of ["topic", "worker", "reviewer", "qa"] as const)
+      assert.deepEqual(stored?.agentSettings?.[role], { auto: true, model: null, effort: "high" });
     yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,deleted_at TEXT,payload_json TEXT)`;
     yield* sql`CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,status TEXT,payload_json TEXT)`;
     yield* checkCapacity(sql, registration);
     yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('busy',${home},NULL,'{}')`;
     yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES('busy','running','{}')`;
+    yield* checkCapacity(sql, registration);
+    for (const worker of ["second", "third", "fourth"]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES(${worker},${home},NULL,'{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES(${worker},'running','{}')`;
+    }
     assert.match((yield* Effect.flip(checkCapacity(sql, registration))).message, /workload limit/);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

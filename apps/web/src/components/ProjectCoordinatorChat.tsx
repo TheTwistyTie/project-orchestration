@@ -27,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 import {
   coordinatorReasoning,
+  pilotCoordinatorModel,
   eligibleCoordinatorProviders,
 } from "@t3tools/shared/projectCoordinator";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -51,7 +52,10 @@ export function ProjectCoordinatorChat({
 }) {
   const gt = useGT();
   const { environmentId, id: projectId } = workspace.member;
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const catalog = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const providers = catalog ?? [];
+  const pilot = config?.environment.capabilities.pilotProjectDefaults === true;
   const live = useAtomValue(
     serverEnvironment.ownershipLive({ environmentId, input: { projectId } }),
   );
@@ -74,6 +78,7 @@ export function ProjectCoordinatorChat({
     composerDraftHasUserContent(store.getComposerDraft(draftId)),
   );
   const needsDraft =
+    !!config &&
     state !== undefined &&
     !binding?.ready &&
     writable &&
@@ -89,7 +94,7 @@ export function ProjectCoordinatorChat({
         draftId,
         {
           threadId: ThreadId.make(draftId),
-          runtimeMode: "approval-required",
+          runtimeMode: binding?.runtimeMode ?? (pilot ? "auto" : "approval-required"),
           envMode: "local",
           environmentSelection: "manual",
           workspaceExplicit: true,
@@ -98,7 +103,26 @@ export function ProjectCoordinatorChat({
     } else if (binding?.ready && draft && !hasContent) {
       store.clearDraftThread(draftId);
     }
-  }, [needsDraft, draftId, environmentId, projectId, binding?.ready, draft, hasContent]);
+    if (pilot && needsDraft && !binding && !hasContent && catalog) {
+      const saved = store.getComposerDraft(draftId);
+      if (!saved?.modelSelectionExplicit) {
+        const model = pilotCoordinatorModel(catalog, config?.settings.defaultModelSelection);
+        if (model)
+          store.setModelSelection(draftId, model, { explicit: true, replaceOptions: true });
+      }
+    }
+  }, [
+    needsDraft,
+    draftId,
+    environmentId,
+    projectId,
+    binding,
+    draft,
+    hasContent,
+    pilot,
+    catalog,
+    config?.settings.defaultModelSelection,
+  ]);
   if (state === undefined)
     return (
       <p role="status">

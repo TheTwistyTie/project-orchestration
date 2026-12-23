@@ -12,7 +12,9 @@ export function ProjectPermissionDefaults({ state }: { state: ProjectOwnership }
   const m = useMessages();
   const current = state.permissionDefaults;
   const [maximum, setMaximum] = useState<RuntimeMode>(current?.maximum ?? "approval-required");
-  const [initial, setInitial] = useState<RuntimeMode>(current?.initial ?? "approval-required");
+  const [initial, setInitial] = useState<RuntimeMode | "inherit">(
+    current?.initial ?? "approval-required",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const save = useAtomCommand(serverEnvironment.projectPlan, { reportFailure: false });
@@ -42,7 +44,7 @@ export function ProjectPermissionDefaults({ state }: { state: ProjectOwnership }
   }
   const select = (
     title: string,
-    value: RuntimeMode,
+    value: RuntimeMode | "inherit",
     change: (mode: RuntimeMode) => void,
     ceiling?: RuntimeMode,
   ) => (
@@ -53,10 +55,12 @@ export function ProjectPermissionDefaults({ state }: { state: ProjectOwnership }
         className="h-8 w-full min-w-0 rounded-md border bg-background px-2 text-foreground"
         value={value}
         onChange={(e) => {
-          change(e.target.value as RuntimeMode);
+          if (ceiling && e.target.value === "inherit") setInitial("inherit");
+          else change(e.target.value as RuntimeMode);
           setError(false);
         }}
       >
+        {ceiling && <option value="inherit">{gt`Inherit from parent`}</option>}
         {runtimeModeOptions.map((mode) => (
           <option key={mode} value={mode} disabled={isRuntimeModeAbove(mode, ceiling)}>
             {m(runtimeModeConfig[mode].label)}
@@ -73,12 +77,14 @@ export function ProjectPermissionDefaults({ state }: { state: ProjectOwnership }
       <div className="mt-3 grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))]">
         {select(gt`Delegation limit`, maximum, (mode) => {
           setMaximum(mode);
-          if (isRuntimeModeAbove(initial, mode)) setInitial(mode);
+          if (initial !== "inherit" && isRuntimeModeAbove(initial, mode)) setInitial(mode);
         })}
         {select(gt`Default mode`, initial, setInitial, maximum)}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        {m(runtimeModeConfig[initial].description)}
+        {initial === "inherit"
+          ? gt`Each worker starts with its parent’s current mode, capped by the delegation limit. Lowering a parent’s permissions also restricts its workers. Raising them never upgrades existing workers.`
+          : m(runtimeModeConfig[initial].description)}
       </p>
       {dirty && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">

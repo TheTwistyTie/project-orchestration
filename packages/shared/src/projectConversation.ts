@@ -82,20 +82,52 @@ export function operationalRows(rows: readonly Row[], group: ActivityGroup) {
 export function directConversationRows(rows: readonly Row[], source: ConversationSource) {
   const origins = new Map<MessageId, boolean>();
   const starts = new Map<RunId, MessageId>();
+  // TopicDelivery queues a private system notice. Its coordinator's final report
+  // has a different audience from the notice and any intermediate exchanges.
+  const reports = new Set<MessageId>();
   const runs = new Map(source.runs.map((run) => [run.id, run]));
   for (const message of source.messages) {
-    if (message.role === "user")
-      origins.set(
-        message.id,
-        message.threadId === source.threadId &&
-          message.projectAudience?.audience !== "operational" &&
-          !message.notification &&
-          !message.delegatedCompletion &&
-          isHumanPrompt(message),
-      );
+    if (message.role !== "user") continue;
+    if (
+      message.threadId === source.threadId &&
+      ((message.id.startsWith("project-report:") && message.senderThreadId) ||
+        (message.id.startsWith("project-approval:") && !message.senderThreadId)) &&
+      message.createdBy === "agent" &&
+      message.creationSource === "server" &&
+      message.notification?.source.kind === "system" &&
+      !message.linkedSender &&
+      !message.delegatedCompletion &&
+      !message.scheduledTaskId &&
+      !message.workflowScript &&
+      !message.idleCompaction
+    )
+      reports.add(message.id);
+    origins.set(
+      message.id,
+      message.threadId === source.threadId &&
+        message.projectAudience?.audience !== "operational" &&
+        !message.notification &&
+        !message.delegatedCompletion &&
+        isHumanPrompt(message),
+    );
   }
   for (const { item, sourceThreadId } of rows) {
-    if (item.type !== "user_message" || sourceThreadId !== source.threadId) continue;
+    if (sourceThreadId !== source.threadId || item.threadId !== source.threadId) continue;
+    // A paged timeline may have the notification row without its message body.
+    if (
+      item.type === "notification" &&
+      item.runId &&
+      item.source.kind === "system" &&
+      !item.parentItemId
+    ) {
+      const id = runs.get(item.runId)?.userMessageId;
+      if (
+        (id?.startsWith("project-report:") || id?.startsWith("project-approval:")) &&
+        !origins.has(id)
+      )
+        reports.add(id);
+    }
+    if (item.type !== "user_message") continue;
     if (!origins.has(item.messageId)) origins.set(item.messageId, isHumanPrompt(item));
     if (item.runId && (item.inputIntent === "turn_start" || item.inputIntent === "queued_turn"))
       starts.set(item.runId, item.messageId);
@@ -127,13 +159,23 @@ export function directConversationRows(rows: readonly Row[], source: Conversatio
     if (!item.runId) return false;
     const run = runs.get(item.runId);
     const origin = run?.userMessageId ?? starts.get(item.runId);
-    if (!origin || !origins.get(origin)) return false;
+    if (!origin) return false;
     if (
       run?.providerThreadId &&
       item.providerThreadId &&
       run.providerThreadId !== item.providerThreadId
     )
       return false;
+    if (reports.has(origin)) {
+      return (
+        item.type === "assistant_message" &&
+        item.phase === "final_answer" &&
+        item.status === "completed" &&
+        !item.streaming &&
+        item.delivery !== "async"
+      );
+    }
+    if (!origins.get(origin)) return false;
     switch (item.type) {
       case "assistant_message":
       case "proposed_plan":

@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { RecycleProject } from "../RecycleProject";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -759,6 +760,31 @@ function ProjectDetail({
               </Button>
             }
           />
+          {window.desktopBridge?.recycleProject &&
+            group.memberProjects.map((member) =>
+              member.environmentId === primaryEnvironmentId &&
+              !member.isScratch &&
+              editableIds.has(member.environmentId) ? (
+                <SettingsRow
+                  key={member.id}
+                  title={gt`Delete project and files`}
+                  description={
+                    <span className="break-all">
+                      <T>
+                        Move this entire folder to the Recycle Bin and delete its Pilot threads.
+                      </T>{" "}
+                      {member.workspaceRoot}
+                    </span>
+                  }
+                  control={
+                    <RecycleProject
+                      member={member}
+                      onDeleted={() => void navigate({ to: "/", replace: true })}
+                    />
+                  }
+                />
+              ) : null,
+            )}
         </SettingsSection>
       </SettingsPageContainer>
 

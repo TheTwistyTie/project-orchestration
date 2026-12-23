@@ -24,6 +24,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import { localPilot } from "./LocalPilot.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -414,6 +415,7 @@ const make = Effect.gen(function* () {
 
   const claimNamedFolder = Effect.fn("ManagedProjectFolders.claimNamedFolder")(function* (
     name: string,
+    id: string,
   ) {
     yield* fileSystem
       .makeDirectory(namedProjectsRoot, { recursive: true })
@@ -422,7 +424,11 @@ const make = Effect.gen(function* () {
           (cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause }),
         ),
       );
-    const folderName = newProjectFolderName(name);
+    // Claude keys project memory by working directory, even after that directory is recycled.
+    const slug = newProjectFolderName(name);
+    const folderName = localPilot(config.baseDir)
+      ? slug + "--" + id.replaceAll("-", "").slice(0, 16)
+      : slug;
     const claimed = yield* claimFreeFolder(
       (attempt) =>
         Effect.succeed(
@@ -491,19 +497,21 @@ const make = Effect.gen(function* () {
   const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = Effect.fn(
     "ManagedProjectFolders.createNamedProject",
   )(function* (input) {
-    const workspaceRoot = yield* claimNamedFolder(input.name);
+    const id = yield* random
+      .uuidV4()
+      .pipe(
+        Effect.mapError(
+          (cause) => new NamedProjectCreateError({ workspaceRoot: namedProjectsRoot, cause }),
+        ),
+      );
+    const workspaceRoot = yield* claimNamedFolder(input.name, id);
     const removeFolder = fileSystem
       .remove(workspaceRoot, { recursive: true })
       .pipe(Effect.ignoreCause);
-    const prepared = yield* Effect.all([
-      scaffoldRepository(workspaceRoot, input.name).pipe(
-        Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),
-      ),
-      random
-        .uuidV4()
-        .pipe(Effect.mapError((cause) => new NamedProjectCreateError({ workspaceRoot, cause }))),
-    ]).pipe(Effect.onError(() => removeFolder));
-    const [commitError, id] = prepared;
+    const commitError = yield* scaffoldRepository(workspaceRoot, input.name).pipe(
+      Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),
+      Effect.onError(() => removeFolder),
+    );
     const project = yield* projects
       .create({
         commandId: CommandId.make(`named-project:${id}`),

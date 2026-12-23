@@ -658,6 +658,7 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly projectDashboard?: boolean;
+    readonly pilotProjectDefaults?: boolean;
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
@@ -689,6 +690,7 @@ export function installFakeEnvironment(
           ...environment.capabilities,
           projectDashboard: true,
           projectCoordinator: true,
+          pilotProjectDefaults: options.pilotProjectDefaults ?? false,
           projectQueueControl: true,
           projectTopics: true,
           projectJournal: true,

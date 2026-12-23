@@ -1,6 +1,10 @@
+import { workerInstructions } from "../project/AgentInstructions.ts";
+import { agentSelection, coordinatorReasoning } from "@t3tools/shared/projectCoordinator";
 import { projectSupervisor } from "../project/TopicDelivery.ts";
 import {
   coordinatorTopics,
+  type GoalInput,
+  type GoalOutput,
   type TopicInput,
   type TopicOutput,
 } from "../project/CoordinatorTopics.ts";
@@ -235,8 +239,8 @@ type TerminalTaskStatus = Extract<
 export interface OrchestratorMcpServiceShape {
   readonly projectTopic: (
     scope: McpInvocationScope,
-    input: typeof TopicInput.Type,
-  ) => Effect.Effect<typeof TopicOutput.Type, OrchestratorMcpFailure>;
+    input: typeof TopicInput.Type | typeof GoalInput.Type,
+  ) => Effect.Effect<typeof TopicOutput.Type | typeof GoalOutput.Type, OrchestratorMcpFailure>;
   readonly capabilities: (
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
@@ -1636,15 +1640,16 @@ const make = Effect.gen(function* () {
     thread: ThreadId,
     mode?: string,
     question?: ThreadId,
+    target?: ThreadId,
   ) {
     if (Option.isSome(folders) && (yield* folders.value.isScratchProject(project)))
       return yield* failure("invalid_request", "Promote Quick work before delegating.");
     if (Option.isSome(projectSql))
-      yield* checkAgent(projectSql.value, project, thread, mode, question).pipe(
+      yield* checkAgent(projectSql.value, project, thread, mode, question, target).pipe(
         Effect.mapError(() =>
           failure(
             "invalid_request",
-            "Review project delegation permissions, worker limits and the supervisor’s access. Remote assignments are unavailable for registered projects.",
+            "Review topic prerequisites, project delegation permissions, worker limits and the supervisor’s access. Remote assignments are unavailable for registered projects.",
           ),
         ),
       );
@@ -2832,7 +2837,12 @@ const make = Effect.gen(function* () {
 
   return OrchestratorMcpService.of({
     projectTopic: Effect.fn("OrchestratorMcpService.projectTopic")(function* (scope, input) {
-      const { parent } = yield* loadThreadCaller(scope, "t3_project_topic");
+      const { parent } = yield* loadThreadCaller(
+        scope,
+        input.action === "goals" || input.action === "complete"
+          ? "t3_project_goal"
+          : "t3_project_topic",
+      );
       yield* assertLiveCaller(scope, parent);
       if (
         scope.client ||
@@ -2848,6 +2858,7 @@ const make = Effect.gen(function* () {
         parent.thread.id,
         input,
         (command) => threadManagement.dispatch(command),
+        loadProviders,
       ).pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
     }),
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
@@ -3464,9 +3475,69 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const policy =
+        Option.isSome(projectSql) && !isRetryOfAcceptedDelegation
+          ? yield* projectPolicy(projectSql.value, parent.thread.projectId).pipe(
+              Effect.mapError(() =>
+                failure("invalid_request", "Cannot verify project permissions."),
+              ),
+            )
+          : undefined;
+      const settings = policy?.agentSettings;
+      if (settings && !settings.subagents)
+        return yield* failure("invalid_request", "Subagents are disabled for this project.");
+      const role = input.role === "review" ? "reviewer" : input.role === "test" ? "qa" : "worker";
+      if (settings?.[role].auto && (!input.target?.providerInstanceId || !input.target.model))
+        return yield* failure(
+          "invalid_request",
+          "Auto requires selecting target.providerInstanceId and target.model from orchestrator_capabilities for this assignment.",
+        );
+      const selected = settings && agentSelection(parent.thread.modelSelection, settings[role]);
+      const explicit =
+        input.target?.model ||
+        input.target?.providerInstanceId ||
+        input.target?.driverKind ||
+        input.target?.options;
+      let preferredTarget =
+        selected && !explicit
+          ? {
+              providerInstanceId: selected.instanceId,
+              model: selected.model,
+              options:
+                selected.options?.filter((o) => o.id !== "fastMode" && o.id !== "ultracode") ?? [],
+            }
+          : input.target;
+      const choice = settings?.[role];
+      if (
+        choice &&
+        choice.effort !== "inherit" &&
+        preferredTarget?.model &&
+        (!explicit || choice.auto)
+      ) {
+        const provider = providers.find(
+          (p) => p.instanceId === preferredTarget?.providerInstanceId,
+        );
+        const model = provider?.models.find((m) => m.slug === preferredTarget?.model);
+        const control = provider && model ? coordinatorReasoning(provider, model) : undefined;
+        if (control) {
+          if (!control.options.some((o) => o.id === choice.effort))
+            return yield* failure(
+              "invalid_request",
+              "This model does not support the configured reasoning effort.",
+            );
+          preferredTarget = {
+            ...preferredTarget,
+            options: [
+              ...(preferredTarget.options ?? []).filter((o) => o.id !== control.id),
+              { id: control.id, value: choice.effort },
+            ],
+          };
+        }
+      }
+      const isolation = input.isolation ?? settings?.workspace;
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        target: preferredTarget,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
@@ -3474,15 +3545,28 @@ const make = Effect.gen(function* () {
       });
       const waitForTask =
         input.mode === "wait" && !(yield* supervising(parent.thread.projectId, parent.thread.id));
-      const inherited = input.runtimeMode === undefined || input.runtimeMode === "inherit";
-      const policy =
-        inherited && Option.isSome(projectSql) && !isRetryOfAcceptedDelegation
-          ? yield* projectPolicy(projectSql.value, parent.thread.projectId).pipe(
-              Effect.mapError(() =>
-                failure("invalid_request", "Cannot verify project permissions."),
-              ),
-            )
-          : undefined;
+      let childSelection = target.modelSelection;
+      if (
+        policy &&
+        providers.find((p) => p.instanceId === target.modelSelection.instanceId)?.driver ===
+          "claudeAgent"
+      ) {
+        const options = target.modelSelection.options ?? [];
+        const effort = options.find((o) =>
+          ["effort", "reasoningEffort", "reasoning"].includes(o.id),
+        );
+        if (effort && !["low", "medium", "high"].includes(String(effort.value)))
+          return yield* failure("invalid_request", "Select low, medium or high Claude reasoning.");
+        childSelection = {
+          ...target.modelSelection,
+          options: [
+            ...options.filter((o) => o.id !== "fastMode" && o.id !== "ultracode"),
+            ...(!effort ? [{ id: "effort", value: "medium" }] : []),
+            { id: "fastMode", value: false },
+            { id: "ultracode", value: false },
+          ],
+        };
+      }
       const runtimeMode = yield* resolveRuntimeMode(
         policy ? initialMode(policy, parent.thread.runtimeMode) : parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3515,7 +3599,7 @@ const make = Effect.gen(function* () {
           : { repositories };
       });
       if (
-        input.isolation === "worktree" &&
+        isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
       ) {
@@ -3527,7 +3611,7 @@ const make = Effect.gen(function* () {
           baseRef: parent.thread.branch ?? "HEAD",
           ...repositories,
         };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+      } else if (isolation === "worktree" && !isRetryOfAcceptedDelegation) {
         const project = yield* requireProject(parent.thread.projectId);
         const base = yield* gitDriver
           .resolveCommit({
@@ -3591,9 +3675,11 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: policy
+                ? workerInstructions(input.role) + "\n\n" + taskPrompt(input)
+                : taskPrompt(input),
               ...(title === undefined ? {} : { title }),
-              modelSelection: target.modelSelection,
+              modelSelection: childSelection,
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
@@ -4479,6 +4565,7 @@ const make = Effect.gen(function* () {
           parent?.thread.id ?? ThreadId.make("external"),
           target.thread.runtimeMode,
           question ? target.thread.id : undefined,
+          target.thread.id,
         );
         return yield* dispatchMessage;
       });

@@ -1,3 +1,5 @@
+import { AgentPicker, ProjectAgents } from "./ProjectAgents";
+import type { ModelSelection } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
@@ -6,6 +8,7 @@ import {
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
+import { ProjectPermissionDefaults } from "../ProjectPermissionDefaults";
 import { ProjectCapacity } from "../ProjectCapacity";
 import { useProjectInbox } from "../ProjectInbox";
 import { useConnectedEnvironmentIds } from "../../state/environments";
@@ -230,7 +233,31 @@ function SummaryProviderRow({
   const overrides = useClientSettings((s) => s.projectSummaryOverrides);
   const automatic = useClientSettings((s) => s.projectSummaryAutoRefresh ?? true);
   const override = overrides?.[target];
-  const update = (value: { automatic?: boolean; provider?: string } | null) =>
+  const environmentModel = useClientSettings((s) => s.projectSummaryModels?.[environmentId]);
+  function choice(selection: ModelSelection | undefined, id: string) {
+    const legacy = providers.find((p) => p.instanceId === id);
+    const model =
+      selection ??
+      (legacy?.models[0] ? { instanceId: legacy.instanceId, model: legacy.models[0].slug } : null);
+    const effort = selection?.options?.[0]?.value;
+    return {
+      model,
+      effort:
+        effort === "high" || effort === "medium" || effort === "low"
+          ? effort
+          : ("inherit" as const),
+    } as import("@t3tools/contracts").ProjectAgentSettings["worker"];
+  }
+  function toModel(value: import("@t3tools/contracts").ProjectAgentSettings["worker"]) {
+    if (!value.model) return null;
+    return {
+      ...value.model,
+      options: value.effort === "inherit" ? [] : [{ id: "effort", value: value.effort }],
+    };
+  }
+  const update = (
+    value: { automatic?: boolean; provider?: string; selection?: ModelSelection } | null,
+  ) =>
     persistClientSettingsUpdate((s) => {
       const next = { ...s.projectSummaryOverrides };
       if (value) next[target] = value;
@@ -244,32 +271,28 @@ function SummaryProviderRow({
         title={gt`Summary provider · ${label}`}
         description={gt`Use the chat provider or choose a different one for summaries.`}
         control={
-          <select
-            aria-label={gt`Summary provider on ${label}`}
-            className="max-w-44 truncate rounded-md border bg-background px-2 py-1.5 text-sm"
-            value={selected}
-            onChange={(e) => {
-              const value = e.target.value;
-              void persistClientSettingsUpdate((s) => ({
-                ...s,
-                projectSummaryProviders: { ...s.projectSummaryProviders, [environmentId]: value },
-              }));
+          <AgentPicker
+            summary
+            label={gt`Summary provider on ${label}`}
+            environmentId={environmentId}
+            value={choice(environmentModel, selected)}
+            change={(value) => {
+              const model = toModel(value);
+              void persistClientSettingsUpdate((s) => {
+                const next = { ...s.projectSummaryModels };
+                if (model) next[environmentId] = model;
+                else delete next[environmentId];
+                return {
+                  ...s,
+                  projectSummaryModels: next,
+                  projectSummaryProviders: {
+                    ...s.projectSummaryProviders,
+                    [environmentId]: model?.instanceId ?? "",
+                  },
+                };
+              });
             }}
-          >
-            <option value="">
-              <T>Use orchestrator</T>
-            </option>
-            {selected && !providers.some((p) => p.instanceId === selected) && (
-              <option value={selected} disabled>
-                {selected} · <T>Unavailable</T>
-              </option>
-            )}
-            {providers.map((p) => (
-              <option key={p.instanceId} value={p.instanceId}>
-                {p.displayName ?? p.instanceId}
-              </option>
-            ))}
-          </select>
+          />
         }
       />
       <SettingsRow
@@ -306,24 +329,25 @@ function SummaryProviderRow({
                   />{" "}
                   <T>Automatic refresh</T>
                 </label>
-                <select
-                  className="max-w-44 bg-background"
-                  aria-label={gt`Project summary provider`}
-                  value={override?.provider ?? selected}
-                  onChange={(e) =>
-                    void update({
-                      ...override,
-                      provider: e.target.value,
-                    })
-                  }
-                >
-                  <option value="">{gt`Use orchestrator`}</option>
-                  {providers.map((p) => (
-                    <option key={p.instanceId} value={p.instanceId}>
-                      {p.displayName ?? p.instanceId}
-                    </option>
-                  ))}
-                </select>
+                <AgentPicker
+                  summary
+                  label={gt`Project summary provider`}
+                  environmentId={environmentId}
+                  projectId={project.id}
+                  parent={environmentModel}
+                  value={choice(override?.selection, override?.provider ?? "")}
+                  change={(value) => {
+                    const model = toModel(value);
+                    const next = { ...override };
+                    delete next.provider;
+                    delete next.selection;
+                    if (model) {
+                      next.provider = model.instanceId;
+                      next.selection = model;
+                    }
+                    void update(next);
+                  }}
+                />
                 {override && (
                   <button onClick={() => void update(null)}>
                     <T>Restore defaults</T>
@@ -411,6 +435,21 @@ function LiveDelegationSettings({
               permissions in each thread’s composer.
             </T>
           </p>
+          <ProjectAgents
+            key={owner.logicalId}
+            state={owner}
+            writable={operate && writable && !!inbox?.value}
+          />
+          {operate && writable && !!inbox?.value && (
+            <ProjectPermissionDefaults
+              key={JSON.stringify([
+                owner.registry,
+                owner.logicalId,
+                owner.permissionDefaults?.revision,
+              ])}
+              state={owner}
+            />
+          )}
           <ProjectCapacity
             state={owner}
             load={inbox?.value?.workload}

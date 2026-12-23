@@ -103,6 +103,7 @@ export function ProjectTopics({
   open,
 }: Props) {
   const gt = useGT();
+  const priorityNames = { 2: gt`Critical`, 3: gt`High`, 4: gt`Normal`, 5: gt`Low` };
   const [collapsed, collapse] = useLocalStorage(
     "dashboard-topics:" + workspaceKey(host, state.logicalId),
     [] as string[],
@@ -614,7 +615,7 @@ export function ProjectTopics({
                   >
                     {priorityOptions.map((n) => (
                       <option key={n} value={n}>
-                        P{n}
+                        P{n} · {priorityNames[n]}
                       </option>
                     ))}
                   </select>
@@ -724,10 +725,13 @@ export function ProjectTopics({
                       <ChevronRightIcon className={folded ? "size-3.5" : "size-3.5 rotate-90"} />
                     </button>
                   ) : null,
-                  meta: [
-                    r && r.priority !== 3 ? `P${r.priority}` : "",
-                    folded && !attention(t) && needsPerson(t) ? gt`Needs attention` : "",
-                  ],
+                  priority: r?.kind
+                    ? {
+                        level: r.priority,
+                        label: gt`Priority ${{ level: r.priority }} · ${{ name: priorityNames[r.priority] }}`,
+                      }
+                    : undefined,
+                  meta: [folded && !attention(t) && needsPerson(t) ? gt`Needs attention` : ""],
                   actions: canEdit && (
                     <Button
                       type="button"

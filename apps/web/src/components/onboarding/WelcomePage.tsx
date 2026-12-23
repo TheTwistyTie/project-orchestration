@@ -1196,8 +1196,8 @@ function ProjectsSection({
                 <span>
                   {candidate.title} · {candidate.path} ·{" "}
                   <T>
-                    Keep the orchestrator or prepare a new permanent Supervised thread. No prompt
-                    will be sent.
+                    Keep the orchestrator or prepare a permanent thread using the project defaults.
+                    No prompt will be sent.
                   </T>
                 </span>
               </label>
@@ -1729,6 +1729,7 @@ function useProjectImport({
       environmentId,
       config.settings.dashboardDirectory,
       appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? [],
+      config.environment.capabilities.pilotProjectDefaults,
     );
     if (!choice || choice === "keep") return choice === "keep";
     let state = result.value;

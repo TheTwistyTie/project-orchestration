@@ -576,10 +576,12 @@ export const ClientSettingsSchema = Schema.Struct({
       Schema.String,
       Schema.Struct({
         automatic: Schema.optionalKey(Schema.Boolean),
+        selection: Schema.optionalKey(ModelSelection),
         provider: Schema.optionalKey(Schema.String),
       }),
     ),
   ),
+  projectSummaryModels: Schema.optionalKey(Schema.Record(Schema.String, ModelSelection)),
   projectSummaryProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   boringSidebarMultilineRows: Schema.Boolean.pipe(

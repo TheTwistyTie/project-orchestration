@@ -1,3 +1,4 @@
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { useMessages } from "gt-react";
 import { FolderIcon, PinIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -10,8 +11,45 @@ export type ThreadRowStatus = {
   tone: "attention" | "failed" | "working" | "quiet";
   since?: string | null | undefined;
 };
+type TopicPriority = { level: 2 | 3 | 4 | 5; label: string };
+const priorityTone = {
+  2: "text-orange-700 dark:text-orange-300",
+  3: "text-violet-700 dark:text-violet-300",
+  4: "text-sky-700 dark:text-sky-300",
+  5: "text-muted-foreground",
+};
+function PriorityMark({ level, label }: TopicPriority) {
+  return (
+    <SharedTooltipTrigger
+      label={label}
+      render={<span className="order-first inline-flex shrink-0" />}
+    >
+      <span
+        role="img"
+        aria-label={label}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded bg-current/8 px-1.5 py-0.5 text-2xs leading-4 font-medium tabular-nums",
+          priorityTone[level],
+        )}
+      >
+        <span className="flex h-3 items-end gap-px" aria-hidden>
+          {[5, 4, 3, 2].map((rank, i) => (
+            <span
+              key={rank}
+              className={cn("w-0.5 rounded-xs bg-current", rank < level && "opacity-20")}
+              style={{ height: 3 * (i + 1) }}
+            />
+          ))}
+        </span>
+        P{level}
+      </span>
+    </SharedTooltipTrigger>
+  );
+}
+
 /** What the organized tree adds to a plain thread row. */
 export type ThreadRowSlots = {
+  priority?: TopicPriority | undefined;
   group?: { count: number; label: string } | undefined;
   leading?: ReactNode;
   actions?: ReactNode;
@@ -30,6 +68,7 @@ export function ProjectThreadRow({
   title,
   pinned = false,
   group,
+  priority,
   selected,
   status,
   finishedAt,
@@ -52,6 +91,7 @@ export function ProjectThreadRow({
   urgent: boolean;
   meta: readonly string[];
   onOpen: () => void;
+  priority?: TopicPriority | undefined;
   group?: { count: number; label: string } | undefined;
   leading?: ReactNode;
   actions: ReactNode;
@@ -82,6 +122,7 @@ export function ProjectThreadRow({
             <span className="flex min-w-0 flex-1 items-center gap-2 text-sm leading-5">
               {group && <FolderIcon aria-hidden className="size-4 shrink-0 text-info-foreground" />}
               <span className={cn("truncate", group && "font-semibold")}>{title}</span>
+              {priority && <PriorityMark {...priority} />}
               {group && group.count > 0 && (
                 <span className="rounded bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">
                   <span aria-hidden>{group.count}</span>

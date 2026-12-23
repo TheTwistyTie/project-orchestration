@@ -8,6 +8,8 @@ import {
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { RefreshCwIcon, ChevronDownIcon } from "lucide-react";
 import { useGT, T } from "gt-react";
+import { Button } from "./ui/button";
+import { Popover, PopoverTrigger, PopoverPopup, PopoverTitle } from "./ui/popover";
 import { useEffect, useRef, useState } from "react";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useClientSettings } from "../hooks/useSettings";
@@ -39,6 +41,14 @@ export function ProjectKnowledge({
       s.projectSummaryProviders?.[environmentId] ??
       "",
   );
+  const selection = useClientSettings((s) =>
+    s.projectSummaryOverrides?.[key]?.provider !== undefined
+      ? s.projectSummaryOverrides[key]?.selection
+      : s.projectSummaryModels?.[environmentId],
+  );
+  const effort = selection?.options?.find(
+    (o) => o.id === "effort" || o.id === "reasoningEffort",
+  )?.value;
   const refresh = useAtomCommand(serverEnvironment.projectKnowledgeRefresh, {
     reportFailure: false,
   });
@@ -60,6 +70,12 @@ export function ProjectKnowledge({
           threadId: record.coordinator.threadId,
           revision: record.revision,
           automatic: auto,
+          ...(selection && selection.instanceId === provider
+            ? {
+                model: selection.model,
+                ...(effort === "low" || effort === "medium" || effort === "high" ? { effort } : {}),
+              }
+            : {}),
           instanceId: provider ? ProviderInstanceId.make(provider) : null,
         },
       });
@@ -152,72 +168,61 @@ export function KnowledgeView({
   refresh: () => void;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
   const revision = record?.knowledge?.at(-1);
   return (
-    <div className="mt-1.5 text-sm text-muted-foreground">
-      <div className="flex items-start gap-2">
-        <p className={expanded ? "max-w-prose whitespace-pre-wrap" : "line-clamp-3 max-w-prose"}>
-          {revision?.summary ??
-            (canRefresh
-              ? gt`Refresh to summarize your conversation with the orchestrator.`
-              : gt`Discuss the project with your orchestrator to build a summary.`)}
-        </p>
-        {canRefresh && (
-          <button
-            type="button"
-            aria-label={gt`Refresh project summary`}
-            className="rounded p-1 hover:bg-muted hover:text-foreground"
-            disabled={pending}
-            onClick={refresh}
-          >
-            <RefreshCwIcon className={pending ? "size-3.5 animate-spin" : "size-3.5"} />
-          </button>
+    <div className="mt-1.5 flex flex-wrap items-start justify-between gap-x-5 gap-y-1 text-sm text-muted-foreground">
+      <div className="min-w-0 flex-1 basis-72">
+        <div className="flex items-start gap-2">
+          <p className="max-w-[108ch] text-pretty leading-relaxed">
+            {revision?.summary ??
+              (canRefresh
+                ? gt`Refresh to summarize your conversation with the orchestrator.`
+                : gt`Discuss the project with your orchestrator to build a summary.`)}
+          </p>
+          {canRefresh && (
+            <button
+              type="button"
+              aria-label={gt`Refresh project summary`}
+              className="rounded p-1 hover:bg-muted hover:text-foreground"
+              disabled={pending}
+              onClick={refresh}
+            >
+              <RefreshCwIcon className={pending ? "size-3.5 animate-spin" : "size-3.5"} />
+            </button>
+          )}
+        </div>
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
         )}
       </div>
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      {record?.decisionLog && revision?.decisionHead !== record.decisionLog.at(-1)?.id && (
-        <p className="text-xs">
-          <T>Decisions changed since this summary.</T>
-        </p>
-      )}
-      {!revision && record?.decisionLog && (
-        <details>
-          <summary>
-            <T>Current decisions</T>
-          </summary>
-          {activeDecisions(record.decisionLog).map((d) => (
-            <p key={d.id}>
-              {d.statement} · {d.rationale}
-            </p>
-          ))}
-        </details>
-      )}
-      {revision && (
-        <>
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
-            className="mt-1 inline-flex items-center gap-1 text-xs hover:text-foreground"
-          >
-            <ChevronDownIcon className={expanded ? "size-3 rotate-180" : "size-3"} />
-            <T>Project knowledge</T> ·{" "}
-            <time dateTime={revision.generatedAt}>
-              {new Date(revision.generatedAt).toLocaleString()}
-            </time>
-          </button>
-          {expanded && (
-            <div className="mt-2 max-w-prose space-y-2 border-l pl-3 text-xs">
-              <p>
-                <T>
-                  Discuss corrections in chat. Earlier summaries remain in the revision history.
-                </T>
-              </p>
+      {revision || record?.decisionLog?.length ? (
+        <Popover modal>
+          <PopoverTrigger className="ml-auto" render={<Button variant="ghost" size="xs" />}>
+            <T>Project knowledge</T>
+            <ChevronDownIcon className="size-3.5" />
+          </PopoverTrigger>
+          <PopoverPopup align="end" side="bottom" className="w-[min(30rem,calc(100vw-2rem))]">
+            <div className="max-h-[min(65dvh,36rem)] space-y-3 overflow-y-auto pr-1 text-sm leading-relaxed text-muted-foreground">
+              <PopoverTitle>
+                <T>Project knowledge</T>
+              </PopoverTitle>
+              {revision && (
+                <p className="text-xs">
+                  <T>Updated</T>{" "}
+                  <time dateTime={revision.generatedAt}>
+                    {new Date(revision.generatedAt).toLocaleString()}
+                  </time>
+                </p>
+              )}
+              {record?.decisionLog?.length &&
+              revision &&
+              revision.decisionHead !== record.decisionLog.at(-1)?.id ? (
+                <p>
+                  <T>Decisions changed since this summary.</T>
+                </p>
+              ) : null}
               {record?.decisionLog && (
                 <section>
                   <strong>
@@ -231,7 +236,11 @@ export function KnowledgeView({
                 </section>
               )}
               {record?.knowledge?.toReversed().map((r) => (
-                <details key={r.version} open={r.version === revision.version}>
+                <details
+                  key={r.version}
+                  className="border-t pt-2"
+                  open={r.version === revision?.version}
+                >
                   <summary className="cursor-pointer text-foreground">
                     v{r.version} · {new Date(r.generatedAt).toLocaleString()} ·{" "}
                     {r.modelSelection.model} · {r.sourceIds.length} <T>messages</T>
@@ -253,9 +262,9 @@ export function KnowledgeView({
                 </details>
               ))}
             </div>
-          )}
-        </>
-      )}
+          </PopoverPopup>
+        </Popover>
+      ) : null}
     </div>
   );
 }

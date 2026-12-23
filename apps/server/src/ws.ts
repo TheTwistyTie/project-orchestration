@@ -1,5 +1,6 @@
 import { localPilot } from "./project/LocalPilot.ts";
 import { EventSinkV2 } from "./orchestration-v2/EventSink.ts";
+import { approvalNotice } from "./project/TopicDelivery.ts";
 import { copyProjectBrief } from "./project/ProjectBrief.ts";
 import {
   AgentToolsListError,
@@ -3293,33 +3294,62 @@ export const layerOrchestrationDispatchWsRpc = (options: {
           ),
         [WS_METHODS.projectKnowledgeRefresh]: (input) => refreshKnowledge(ownership, input),
         [WS_METHODS.projectPlan]: (input) =>
-          ownership.plan(
-            input,
-            (command) => startup.enqueueCommand(management.dispatch(command)),
-            (command) => startup.enqueueCommand(management.dispatch(command)),
-            {
-              actor: currentSession.subject,
-              device: NodeCrypto.createHash("sha256")
-                .update(currentSession.proofKeyThumbprint ?? currentSession.sessionId)
-                .digest("hex")
-                .slice(0, 12),
-            },
-            (id) =>
-              management.getThreadSnapshot(id).pipe(
-                Effect.map(({ projection: p }) =>
-                  p.thread.projectId === input.projectId &&
-                  !p.thread.pendingRestriction &&
-                  !p.thread.archivedAt &&
-                  !p.thread.deletedAt
-                    ? initialBrief(p)
-                    : null,
+          ownership
+            .plan(
+              input,
+              (command) => startup.enqueueCommand(management.dispatch(command)),
+              (command) => startup.enqueueCommand(management.dispatch(command)),
+              {
+                actor: currentSession.subject,
+                device: NodeCrypto.createHash("sha256")
+                  .update(currentSession.proofKeyThumbprint ?? currentSession.sessionId)
+                  .digest("hex")
+                  .slice(0, 12),
+              },
+              (id) =>
+                management.getThreadSnapshot(id).pipe(
+                  Effect.map(({ projection: p }) =>
+                    p.thread.projectId === input.projectId &&
+                    !p.thread.pendingRestriction &&
+                    !p.thread.archivedAt &&
+                    !p.thread.deletedAt
+                      ? initialBrief(p)
+                      : null,
+                  ),
+                  Effect.orElseSucceed(() => null),
                 ),
-                Effect.orElseSucceed(() => null),
-              ),
-            (from, to, id, source) =>
-              copyProjectBrief(briefFs, briefConfig.attachmentsDir, from, to, id, source),
-            projectSink.commitRejectedCommand,
-          ),
+              (from, to, id, source) =>
+                copyProjectBrief(briefFs, briefConfig.attachmentsDir, from, to, id, source),
+              projectSink.commitRejectedCommand,
+              providers.getProviders,
+            )
+            .pipe(
+              Effect.tap((state) => {
+                const op = input.operation;
+                const id =
+                  op.type === "approveOutline"
+                    ? state.plans?.find((p) => p.approval?.revision === state.revision)?.id
+                    : op.type === "approveSet"
+                      ? op.ids[0]
+                      : op.type === "notifyApproval" || op.type === "approve"
+                        ? op.id
+                        : undefined;
+                const notice = id && approvalNotice(state, id);
+                return notice
+                  ? startup.enqueueCommand(management.dispatch(notice)).pipe(
+                      Effect.tapError((cause) =>
+                        Effect.logWarning("Project approval notification failed", cause),
+                      ),
+                      Effect.mapError(
+                        () =>
+                          new ProjectOwnershipError({
+                            message: "Approval saved. Retry notifying the orchestrator from Plans.",
+                          }),
+                      ),
+                    )
+                  : Effect.void;
+              }),
+            ),
         [WS_METHODS.projectCoordinatorSetup]: (input) =>
           ownership.activate(input, providers.getProviders, (command) =>
             startup.enqueueCommand(management.dispatch(command)),

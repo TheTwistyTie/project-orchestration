@@ -8,6 +8,7 @@ import type {
 import {
   eligibleCoordinatorProviders,
   coordinatorReasoning,
+  pilotCoordinatorModel,
 } from "@t3tools/shared/projectCoordinator";
 
 // Imported native sessions retain their provider credentials and history. Only an
@@ -18,6 +19,7 @@ export function importAssignment(
   registry: EnvironmentId,
   directory: DashboardDirectory | undefined,
   providers: readonly ServerProvider[],
+  pilot = false,
 ) {
   if (state?.pending || (state && state.registry !== registry)) return null;
   if (state?.coordinator?.ready) return "keep";
@@ -32,8 +34,24 @@ export function importAssignment(
   )
     return null;
   const reserved = state?.coordinator;
-  if (reserved && reserved.runtimeMode !== "approval-required") return null;
-  for (const provider of eligibleCoordinatorProviders(providers)) {
+  if (
+    reserved &&
+    reserved.runtimeMode !== "approval-required" &&
+    !(pilot && reserved.runtimeMode === "auto")
+  )
+    return null;
+  const runtimeMode = reserved?.runtimeMode ?? (pilot ? "auto" : "approval-required");
+  if (pilot && !reserved) {
+    const choice = pilotCoordinatorModel(providers);
+    if (choice)
+      return {
+        instanceId: choice.instanceId,
+        model: choice.model,
+        effort: "high",
+        runtimeMode,
+      };
+  }
+  for (const provider of eligibleCoordinatorProviders(providers, runtimeMode)) {
     if (reserved && reserved.modelSelection.instanceId !== provider.instanceId) continue;
     for (const model of [...provider.models].sort(
       (a, b) => Number(!!b.isDefault) - Number(!!a.isDefault),
@@ -58,7 +76,7 @@ export function importAssignment(
         instanceId: provider.instanceId,
         model: model.slug,
         effort,
-        runtimeMode: "approval-required" as const,
+        runtimeMode,
       };
     }
   }

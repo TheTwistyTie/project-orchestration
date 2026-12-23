@@ -258,6 +258,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   independentOrchestration: Schema.optionalKey(Schema.Boolean),
   projectLiveSync: Schema.optionalKey(Schema.Boolean),
   projectCoordinator: Schema.optionalKey(Schema.Boolean),
+  pilotProjectDefaults: Schema.optionalKey(Schema.Boolean),
   projectKnowledge: Schema.optionalKey(Schema.Boolean),
   projectIndependent: Schema.optionalKey(Schema.Boolean),
   projectTopics: Schema.optionalKey(Schema.Boolean),

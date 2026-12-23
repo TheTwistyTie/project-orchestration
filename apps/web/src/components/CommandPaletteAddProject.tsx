@@ -131,6 +131,11 @@ export function NewProjectSummary(props: {
 }) {
   const gt = useGT();
   const environment = props.environmentLabel;
+  const preview = /[\\/]T3-Improvements[\\/]pilot-i[\\/]state[\\/]projects[\\/]?$/iu.test(
+    props.projectsRoot ?? "",
+  )
+    ? props.pathPreview + "--…"
+    : props.pathPreview;
   return (
     <div className="p-2 pb-0">
       <div className="flex min-h-8 items-center rounded-sm px-2 py-1.5">
@@ -146,8 +151,8 @@ export function NewProjectSummary(props: {
             <span className="truncate text-muted-foreground/85 text-xs">
               {props.name.length > 0
                 ? environment === null
-                  ? gt`Creates ${{ path: props.pathPreview }}`
-                  : gt`Creates ${{ path: props.pathPreview }} on ${{ environment }}`
+                  ? gt`Creates ${{ path: preview }}`
+                  : gt`Creates ${{ path: preview }} on ${{ environment }}`
                 : environment === null
                   ? gt`Goes in ${{ root: String(props.projectsRoot) }}`
                   : gt`Goes in ${{ root: String(props.projectsRoot) }} on ${{ environment }}`}

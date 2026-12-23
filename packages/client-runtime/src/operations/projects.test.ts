@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
 import {
+  getNewProjectRepository,
   findExistingAddProject,
   getCloneDestinationForPickedFolder,
   getCloneDestinationPath,
@@ -14,6 +15,16 @@ import {
 import type { EnvironmentProject } from "../state/models.ts";
 
 describe("add project shared logic", () => {
+  it("keeps Pilot memory identifiers out of published repository names", () => {
+    const name = "mountain-valley--0123456789abcdef";
+    expect(
+      getNewProjectRepository(
+        { owner: "alice" },
+        "C:/T3-Improvements/pilot-i/state/projects/" + name,
+      ),
+    ).toBe("alice/mountain-valley");
+    expect(getNewProjectRepository({ owner: null }, "C:/other/" + name)).toBe(name);
+  });
   it("routes owner/repository shorthand to GitHub over HTTPS", () => {
     expect(normalizePastedCloneUrl("imputnet/helium")).toBe(
       "https://github.com/imputnet/helium.git",

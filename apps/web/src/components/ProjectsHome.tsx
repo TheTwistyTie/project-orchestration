@@ -1,4 +1,5 @@
 import { useUiStateStore } from "../uiStateStore";
+import { RecycleProject } from "./RecycleProject";
 import { OlderHistory } from "./ProjectHistory";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -303,14 +304,30 @@ export function ProjectsHome() {
                   );
                   const style = "project-tile-content text-sm";
                   return online && supported ? (
-                    <Link
-                      className="flex min-w-0 flex-1 flex-col hover:bg-muted"
-                      key={key}
-                      to="/dashboard/$environmentId/$projectId"
-                      params={{ environmentId: m.environmentId, projectId: m.id }}
-                    >
-                      <span className={style}>{content}</span>
-                    </Link>
+                    <div key={key} className="relative flex min-w-0 flex-1">
+                      {m.environmentId === primary &&
+                        operate.has(m.environmentId) &&
+                        window.desktopBridge?.recycleProject && (
+                          <div className="absolute right-2 top-3 z-10">
+                            <RecycleProject member={m} compact />
+                          </div>
+                        )}
+                      <Link
+                        className="flex min-w-0 flex-1 flex-col hover:bg-muted"
+                        to="/dashboard/$environmentId/$projectId"
+                        params={{ environmentId: m.environmentId, projectId: m.id }}
+                      >
+                        <span
+                          className={
+                            m.environmentId === primary && window.desktopBridge?.recycleProject
+                              ? style + " pr-10"
+                              : style
+                          }
+                        >
+                          {content}
+                        </span>
+                      </Link>
+                    </div>
                   ) : (
                     <div key={key} className={style}>
                       {content}

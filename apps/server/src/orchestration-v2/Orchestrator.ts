@@ -19312,7 +19312,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               command.expectedPermissionRevision === undefined)) ||
           (command.expectedRuntimeMode !== undefined &&
             command.expectedRuntimeMode !== thread.runtimeMode) ||
-          (pending && pending.mode !== command.runtimeMode)
+          (pending &&
+            pending.mode !== command.runtimeMode &&
+            !isRuntimeModeAbove(pending.mode, command.runtimeMode))
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -20497,6 +20499,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    if (command.type === "thread.runtime-mode.set") {
+      const result = yield* dispatch;
+      if (result.replayed) return result;
+      for (const { event } of result.storedEvents) {
+        if (
+          event.threadId !== command.threadId ||
+          (event.type !== "thread.runtime-mode-updated" && event.type !== "thread.metadata-updated")
+        )
+          continue;
+        const root = event.payload;
+        const change = root.pendingRestriction ?? root.permissionHistory?.at(-1);
+        if (
+          !change ||
+          change.id !== command.commandId ||
+          !isRuntimeModeAbove(change.previous, change.mode)
+        )
+          continue;
+        // The root is committed. Take one worker lock at a time, re-reading its mode
+        // under that lock. Never raise a more restrictive child or cancel a pending stop.
+        const ids = yield* projectionStore
+          .permissionDescendants(root.projectId, root.id)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: root.id, cause }),
+            ),
+          );
+        for (const id of ids) {
+          yield* threadDispatch.withLock(
+            id,
+            Effect.gen(function* () {
+              const child = yield* findThread(id);
+              if (!child || child.deletedAt || !isRuntimeModeAbove(child.runtimeMode, change.mode))
+                return;
+              if (
+                child.pendingRestriction &&
+                !isRuntimeModeAbove(child.pendingRestriction.mode, change.mode)
+              )
+                return;
+              yield* dispatchWithReceiptEffect({
+                type: "thread.runtime-mode.set",
+                threadId: id,
+                commandId: CommandId.make(`family:${command.commandId}:${id}`),
+                runtimeMode: change.mode,
+                expectedRuntimeMode: child.runtimeMode,
+                expectedPermissionRevision: child.permissionRevision ?? 0,
+              });
+            }),
+          );
+        }
+        break;
+      }
+      return result;
+    }
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(

@@ -27,11 +27,22 @@ const UNMATCHED_WAIT_CODES = {
 } as const;
 
 const handlers = {
+  t3_project_goal: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const result = yield* service.projectTopic(scope, input);
+      if (!("goals" in result)) return yield* Effect.die("Unexpected topic response");
+      return result;
+    }),
+  ),
   t3_project_topic: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.projectTopic(scope, input);
+      const result = yield* service.projectTopic(scope, input);
+      if (!("plans" in result)) return yield* Effect.die("Unexpected topic response");
+      return result;
     }),
   ),
   orchestrator_capabilities: McpToolAccess.reads((input) =>
