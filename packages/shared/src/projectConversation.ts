@@ -35,7 +35,8 @@ export function isHumanPrompt(origin: Origin) {
 export type ConversationSource = {
   readonly threadId: ThreadId;
   readonly runs: ReadonlyArray<
-    Pick<OrchestrationV2Run, "id" | "userMessageId" | "providerThreadId">
+    Pick<OrchestrationV2Run, "id" | "userMessageId" | "providerThreadId"> &
+      Partial<Pick<OrchestrationV2Run, "status">>
   >;
   readonly messages: ReadonlyArray<
     Pick<
@@ -91,7 +92,9 @@ export function directConversationRows(rows: readonly Row[], source: Conversatio
     if (
       message.threadId === source.threadId &&
       ((message.id.startsWith("project-report:") && message.senderThreadId) ||
-        (message.id.startsWith("project-approval:") && !message.senderThreadId)) &&
+        ((message.id.startsWith("project-approval:") ||
+          message.id.startsWith("project-recovery:")) &&
+          !message.senderThreadId)) &&
       message.createdBy === "agent" &&
       message.creationSource === "server" &&
       message.notification?.source.kind === "system" &&
@@ -111,8 +114,16 @@ export function directConversationRows(rows: readonly Row[], source: Conversatio
         isHumanPrompt(message),
     );
   }
+  const lastReply = new Map<RunId, Item>();
   for (const { item, sourceThreadId } of rows) {
     if (sourceThreadId !== source.threadId || item.threadId !== source.threadId) continue;
+    if (
+      item.type === "assistant_message" &&
+      item.runId &&
+      !item.parentItemId &&
+      (!lastReply.has(item.runId) || lastReply.get(item.runId)!.ordinal < item.ordinal)
+    )
+      lastReply.set(item.runId, item);
     // A paged timeline may have the notification row without its message body.
     if (
       item.type === "notification" &&
@@ -122,7 +133,9 @@ export function directConversationRows(rows: readonly Row[], source: Conversatio
     ) {
       const id = runs.get(item.runId)?.userMessageId;
       if (
-        (id?.startsWith("project-report:") || id?.startsWith("project-approval:")) &&
+        (id?.startsWith("project-report:") ||
+          id?.startsWith("project-approval:") ||
+          id?.startsWith("project-recovery:")) &&
         !origins.has(id)
       )
         reports.add(id);
@@ -169,7 +182,10 @@ export function directConversationRows(rows: readonly Row[], source: Conversatio
     if (reports.has(origin)) {
       return (
         item.type === "assistant_message" &&
-        item.phase === "final_answer" &&
+        (item.phase === "final_answer" ||
+          (item.phase == null &&
+            run?.status === "completed" &&
+            lastReply.get(item.runId) === item)) &&
         item.status === "completed" &&
         !item.streaming &&
         item.delivery !== "async"

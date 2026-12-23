@@ -186,6 +186,20 @@ export const ProjectSafetyResult = Schema.Struct({
 export type ProjectSafetyResult = typeof ProjectSafetyResult.Type;
 
 export const ProjectQueueSnapshot = Schema.Struct({
+  health: Schema.optionalKey(
+    Schema.Struct({
+      status: Schema.Literals([
+        "Working",
+        "Waiting for review",
+        "Waiting for you",
+        "Blocked",
+        "Paused",
+        "Complete",
+      ]),
+      alert: Schema.optionalKey(Schema.String),
+      recover: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   integrations: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({

@@ -53,7 +53,7 @@ export function approvalNotice(state: ProjectOwnership, id: ThreadId): TopicNoti
     explicitQueue: true,
   };
 }
-/** Report supervisor assignments and direct user turns, never another agent’s report. */
+/** Include reviewer continuations but never echo a supervisor report. */
 export const topicNotice = Effect.fn("project.topicNotice")(function* (
   sql: SqlClient.SqlClient,
   run: Pick<OrchestrationV2Run, "id" | "threadId" | "userMessageId" | "delegatedTaskId" | "status">,
@@ -68,11 +68,14 @@ export const topicNotice = Effect.fn("project.topicNotice")(function* (
     sender: string | null;
     author: string | null;
     message: string;
+    delegated: number;
   }>`
- SELECT t.project_id project,json_extract(i.payload_json,'$.createdBy') author,json_extract(i.payload_json,'$.senderThreadId') sender,json_extract(i.payload_json,'$.messageId') message
+ SELECT t.project_id project,i.type='notification' delegated,json_extract(i.payload_json,'$.createdBy') author,json_extract(i.payload_json,'$.senderThreadId') sender,coalesce(json_extract(i.payload_json,'$.messageId'),${run.userMessageId}) message
  FROM orchestration_v2_projection_threads t JOIN project_ownership_members m ON m.project_id=t.project_id
- JOIN orchestration_v2_projection_turn_items i ON i.thread_id=t.thread_id AND i.run_id=${run.id} AND i.type='user_message'
- WHERE t.thread_id=${run.threadId} AND json_extract(i.payload_json,'$.messageId')=${run.userMessageId} LIMIT 1`;
+ JOIN orchestration_v2_projection_turn_items i ON i.thread_id=t.thread_id AND i.run_id=${run.id} WHERE t.thread_id=${run.threadId} AND (
+ (i.type='user_message' AND json_extract(i.payload_json,'$.messageId')=${run.userMessageId})
+ OR (i.type='notification' AND json_extract(i.payload_json,'$.source.kind')='delegated_task'
+ AND json_extract(i.payload_json,'$.id')=${"turn-item:message:" + encodeURIComponent(run.userMessageId)})) LIMIT 1`;
   if (!row || row.message.startsWith("project-report:")) return;
   const state = yield* projectPolicy(sql, row.project);
   if (
@@ -92,6 +95,7 @@ export const topicNotice = Effect.fn("project.topicNotice")(function* (
   if (!parent || !candidates.some((c) => c.id === run.threadId && c.eligible)) return;
   const plan = state.plans?.find((p) => p.id === run.threadId);
   if (
+    !row.delegated &&
     row.sender !== parent &&
     !(row.sender === null && row.author === "user") &&
     !(plan && plan.coordinator === parent && plan.assignment?.command === row.message)

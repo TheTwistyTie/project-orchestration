@@ -87,6 +87,15 @@ describe("Coordinator audiences", () => {
     const data = { ...source, runs: [run], messages: [message] };
     const input = [notice, progress, rows[1]!, report];
     expect(directConversationRows(input, data)).toEqual([report]);
+    const { phase: _phase, ...unphased } = report.item;
+    const final = { ...report, item: { ...unphased, ordinal: unphased.ordinal + 1 } };
+    const unmarked = [notice, { ...report, item: unphased }, final];
+    expect(
+      directConversationRows(unmarked, { ...data, runs: [{ ...run, status: "completed" }] }),
+    ).toEqual([final]);
+    expect(
+      directConversationRows(unmarked, { ...data, runs: [{ ...run, status: "running" }] }),
+    ).toEqual([]);
     const approvalId = MessageId.make("project-approval:parent:3");
     const { senderThreadId: _sender, ...systemMessage } = message;
     const approval = {

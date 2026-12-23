@@ -1,3 +1,4 @@
+import { projectHealth } from "./ProjectHealth.ts";
 import { workload } from "./ProjectCapacity.ts";
 import { evaluateObjectives } from "./ProjectObjectives.ts";
 import { oversight, receipts } from "./ProjectOversight.ts";
@@ -89,11 +90,13 @@ export function makeProjectQueue(
       }
       const signals = yield* oversight(sql, state);
       for (const s of signals) if (rows.get(s.id)?.held) s.issues.push("Blocked queue");
+      const health = yield* projectHealth(sql, state, signals, at);
       const objectives = evaluateObjectives(state, signals);
       const byId = new Map(signals.map((t) => [t.id, t]));
       for (const item of objectives)
         if (item.blockers.length) byId.get(item.id)?.issues.push("Blocked by prerequisite");
       return yield* decode({
+        ...(health ? { health } : {}),
         objectives,
         oversight: signals,
         integrations: yield* sql<

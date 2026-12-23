@@ -33,8 +33,18 @@ Each approved section becomes a topic with its own agent thread, a priority from
 ![A topic agent rendering test images while the other topics wait for it to finish](docs/project-orchestration/topic-working.gif)
 
 - Topics that need an approval or an answer are labelled in the list
-- Results go back to the orchestrator for review, not straight to you
+- The orchestrator reviews topic results and shares its final assessment in your chat
 - Search, filter, sort, group and move topics, and keep settled work out of the way
+
+### Reviews and stalled work
+
+A topic can finish its first turn while a reviewer is still checking the work. When the reviewer reports back, the topic can notify its parent again. The orchestrator’s final review appears in your direct chat. Open **Orchestrator activity** for tool calls and agent conversations.
+
+The dashboard shows when work is running, waiting for review, waiting for you, paused, blocked or complete.
+
+In the Windows Pilot, the desktop checks approved single-device projects while you’re signed in, including after reopening or reconnecting. After 90 seconds of inactivity, it can ask the orchestrator to check unfinished work. A saved receipt limits this to one request per approval and latest topic run. Paused queues, pending decisions and uncertain deliveries prevent automatic recovery.
+
+Stall alerts follow your in-app and desktop notification preferences. Monitoring stops when Pilot closes.
 
 ### Dashboard views
 

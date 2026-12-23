@@ -666,8 +666,13 @@ export function makeProjectOwnership<E>(
         sequence: number;
       }>`SELECT s.sequence FROM project_safety s LEFT JOIN project_batch_observation b ON b.sequence=s.sequence WHERE b.sequence IS NULL AND s.logical_id=${logical} AND s.category='integration' AND s.peer=${thread} AND json_extract(s.payload,'$.workspace')=${project} AND json_extract(s.payload,'$.target')=${target} AND json_extract(s.payload,'$.incoming')=${head}`;
     }, Effect.mapError(failure)),
-    plan: makePlan(sql, registry, read, saveBinding, (affected) =>
-      Effect.forEach([...listeners], (fn) => fn(affected), { discard: true }),
+    plan: makePlan(
+      sql,
+      registry,
+      read,
+      saveBinding,
+      (affected) => Effect.forEach([...listeners], (fn) => fn(affected), { discard: true }),
+      pilot,
     ),
     read,
     change,

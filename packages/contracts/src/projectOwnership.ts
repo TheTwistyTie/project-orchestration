@@ -311,6 +311,7 @@ export const ProjectPlanRequest = Schema.Struct({
   revision: NonNegativeInt,
   operation: Schema.Union([
     Schema.Struct({ type: Schema.Literal("agentSettings"), settings: ProjectAgentSettings }),
+    Schema.Struct({ type: Schema.Literal("reconcile"), key: TrimmedNonEmptyString }),
     Schema.Struct({ type: Schema.Literal("outline"), outline: ProjectOutline }),
     Schema.Struct({
       type: Schema.Literal("approveOutline"),

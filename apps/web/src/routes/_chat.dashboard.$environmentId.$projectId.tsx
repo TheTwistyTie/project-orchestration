@@ -621,6 +621,18 @@ function Dashboard() {
               <div className="dashboard-chat-title flex min-h-12 shrink-0 items-center gap-2 px-4 text-sm font-medium">
                 <BotIcon className="size-4" />
                 <T>Orchestrator</T>
+                {snapshot?.health && (
+                  <span
+                    role="status"
+                    className={
+                      snapshot.health.alert
+                        ? "text-xs text-warning"
+                        : "text-xs text-muted-foreground"
+                    }
+                  >
+                    {snapshot.health.status}
+                  </span>
+                )}
                 <span className="ml-auto flex min-w-0 items-center gap-1 text-xs font-normal text-muted-foreground">
                   <MonitorIcon className="size-3.5 shrink-0" />
                   <span className="truncate">{selected.host}</span>

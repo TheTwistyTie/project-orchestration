@@ -8,6 +8,9 @@ import type { ServerProvider } from "@t3tools/contracts";
 import type { initialBrief } from "./ProjectKnowledge.ts";
 import { ModelSelection, RuntimeMode, isRuntimeModeAbove } from "@t3tools/contracts";
 import { admission, checkCapacity, initialMode } from "./ProjectCapacity.ts";
+import { projectHealth } from "./ProjectHealth.ts";
+import * as Clock from "effect/Clock";
+import { MessageId } from "@t3tools/contracts";
 import { evaluateObjectives } from "./ProjectObjectives.ts";
 import { oversight } from "./ProjectOversight.ts";
 import { delegatePlan, type PlanMessage } from "./PlanDelegation.ts";
@@ -74,6 +77,7 @@ export function makePlan<E>(
   read: (id: ProjectId) => Effect.Effect<ProjectOwnership | null, ProjectOwnershipError>,
   save: (current: ProjectOwnership, next: ProjectOwnership) => Effect.Effect<ProjectOwnership, E>,
   notify: (members: readonly ProjectId[]) => Effect.Effect<void>,
+  pilot = false,
 ) {
   return Effect.fn("project.plan")(
     function* <D, P = never>(
@@ -106,6 +110,34 @@ export function makePlan<E>(
       let base = state;
       const plans = state.plans ?? [];
       const coordinator = state.coordinator;
+      if (op.type === "reconcile") {
+        if (!pilot || !identity || !send) return yield* fail("Local Pilot only.");
+        const health = yield* projectHealth(
+          sql,
+          state,
+          yield* oversight(sql, state),
+          yield* Clock.currentTimeMillis,
+        );
+        if (!health?.recover || health.alert !== op.key) return state;
+        yield* send({
+          type: "message.dispatch",
+          commandId: CommandId.make(op.key),
+          messageId: MessageId.make(op.key),
+          threadId: coordinator.threadId,
+          text: "The approved project became idle. Reconcile current goals, latest review results and delivery receipts. Verify completed work before accepting it. Only queue ready approved work with no prior delivery. Respect stops, holds, limits and approvals. Do not retry blocked assignments or poll. Tell the user what resumed or exactly why progress stopped.",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          explicitQueue: true,
+          dispatchMode: { type: "queue_after_active" },
+          notification: {
+            source: { kind: "system" },
+            summary: "Project recovery",
+            outcome: "unknown",
+          },
+        });
+        return state;
+      }
       const getBrief = Effect.gen(function* () {
         const value = loadBrief ? yield* loadBrief(coordinator.threadId) : null;
         if (!value) return yield* fail("Original brief unavailable. Review the conversation.");

@@ -114,6 +114,11 @@ it.effect(
       const notice = yield* topicNotice(sql, run);
       assert.equal(notice?.threadId, "primary");
       assert.include(notice!.text, "t3_project_goal");
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET type='notification',payload_json='{"id":"turn-item:message:m","source":{"kind":"delegated_task"}}'`;
+      assert.equal((yield* topicNotice(sql, run))?.threadId, "primary");
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json='{"id":"turn-item:message:m","source":{"kind":"system"}}'`;
+      assert.isUndefined(yield* topicNotice(sql, run));
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET type='user_message'`;
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json='{"messageId":"m","createdBy":"user"}'`;
       assert.equal((yield* topicNotice(sql, run))?.threadId, "primary");
       assert.notInclude(
