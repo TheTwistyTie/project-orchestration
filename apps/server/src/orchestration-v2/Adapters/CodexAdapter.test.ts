@@ -748,16 +748,24 @@ describe("CodexAdapter session lifecycle & initialize", () => {
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const workers = yield* Ref.make<ReadonlyArray<string>>([]);
-      const { thread, nativeThreadId, hasPendingBackgroundWork } = yield* openCodexHarness({
-        windowsShellThreads: Ref.get(workers),
-      });
+      const { harness, thread, nativeThreadId, hasPendingBackgroundWork } = yield* openCodexHarness(
+        {
+          windowsShellThreads: Ref.get(workers),
+        },
+      );
       yield* thread.turn("start a worker");
+      const threadBusy = harness.session.hasPendingBackgroundWorkForThread!(
+        thread.currentProviderThread(),
+      );
       yield* Ref.set(workers, ["another-runtime"]);
       assert.isFalse(yield* hasPendingBackgroundWork);
+      assert.isFalse(yield* threadBusy);
       yield* Ref.set(workers, [nativeThreadId()]);
       assert.isTrue(yield* hasPendingBackgroundWork);
+      assert.isTrue(yield* threadBusy);
       yield* Ref.set(workers, []);
       assert.isFalse(yield* hasPendingBackgroundWork);
+      assert.isFalse(yield* threadBusy);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -1102,13 +1110,14 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("remembers a built-in tool across Codex sessions and asks again after revocation", () =>
-    Effect.gen(function* () {
-      const serverSettings = yield* ServerSettings.ServerSettingsService;
-      const sessions = yield* McpProviderSessions.McpProviderSessions;
-      const responses: unknown[] = [];
-      let toolName = "delegate_task";
-      const open = Effect.fnUntraced(function* (scenario: string) {
+  it.effect.each(["approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
+    "routes a fresh t3_project_topic provider approval in %s",
+    (runtimeMode) =>
+      Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const scenario = `topic-approval-${runtimeMode}`;
+        const toolName = "t3_project_topic";
+        const responses: unknown[] = [];
         yield* sessions.set({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make(`thread-${scenario}`),
@@ -1118,9 +1127,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           authorizationHeader: "Bearer test",
           browserToolsAvailable: true,
         });
-        return yield* openCodexHarness({
+        const { harness, thread } = yield* openCodexHarness({
           scenario,
-          runtimePolicy: { runtimeMode: "approval-required" },
+          runtimePolicy: { runtimeMode },
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
@@ -1145,73 +1154,143 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               }),
           },
         });
-      });
+        const turn = yield* thread.startTurn("List project topics.");
+        if (runtimeMode !== "full-access") {
+          const request = yield* turn.awaitRequest();
+          assert.equal(request.kind, "mcp-elicitation");
+          assert.isEmpty(responses);
+          yield* turn.respond({ requestId: request.id, decision: "decline" });
+        }
+        yield* turn.awaitTerminal();
+        if (runtimeMode === "full-access") {
+          assert.isEmpty(harness.requests());
+          assert.deepInclude(responses[0], { action: "accept" });
+        } else {
+          assert.deepInclude(responses[0], { action: "decline" });
+        }
+        const settings = yield* ServerSettings.ServerSettingsService;
+        assert.isEmpty((yield* settings.getSettings).codexMcpToolApprovals);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 
-      const first = yield* open("mcp-approval-first");
-      const original = yield* first.thread.startTurn("Delegate a task.");
-      const request = yield* original.awaitRequest();
-      const item = first.harness.turnItems().findLast((entry) => entry.type === "approval_request");
-      assert.deepEqual(
-        item?.options?.find((option) => option.decision === "acceptAlways"),
-        {
-          decision: "acceptAlways",
-          label: "Always allow in this project",
-          scope: "project",
-        },
-      );
-      yield* original.respond({ requestId: request.id, decision: "acceptAlways" });
-      yield* original.awaitTerminal();
+  it.effect.each(["delegate_task", "t3_project_topic"])(
+    "remembers %s across Codex sessions and asks again after revocation",
+    (initialTool) =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const responses: unknown[] = [];
+        let toolName = initialTool;
+        const open = Effect.fnUntraced(function* (scenario: string) {
+          yield* sessions.set({
+            environmentId: EnvironmentId.make("test"),
+            threadId: ThreadId.make(`thread-${scenario}`),
+            providerSessionId: `provider-session-${scenario}`,
+            providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+            browserToolsAvailable: true,
+          });
+          return yield* openCodexHarness({
+            scenario,
+            runtimePolicy: { runtimeMode: "approval-required" },
+            client: {
+              onTurnStart: ({ threadId, turnId, controller }) =>
+                Effect.gen(function* () {
+                  const response = yield* controller.sendServerRequest(
+                    "mcpServer/elicitation/request",
+                    {
+                      threadId,
+                      turnId,
+                      serverName: "t3-code-direct",
+                      mode: "form",
+                      message: `Allow the t3-code-direct MCP server to run tool "${toolName}"?`,
+                      _meta: {
+                        codex_approval_kind: "mcp_tool_call",
+                        tool_name: toolName,
+                        persist: ["session", "always"],
+                      },
+                      requestedSchema: { type: "object", properties: {} },
+                    },
+                  );
+                  responses.push(response);
+                  yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+                }),
+            },
+          });
+        });
 
-      const saved = {
-        projectId: first.thread.appThread.projectId,
-        instanceId: CODEX_DEFAULT_INSTANCE_ID,
-        server: "t3-code-direct",
-        tool: "delegate_task",
-      } as const;
-      assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [saved]);
-      const second = yield* open("mcp-approval-second");
-      yield* second.thread.turn("Delegate a task in a new thread.");
-      assert.isEmpty(second.harness.requests());
-      assert.deepEqual(responses, [
-        { action: "accept", content: {} },
-        { action: "accept", content: {} },
-      ]);
-
-      toolName = "t3_thread_wait";
-      const otherTool = yield* second.thread.startTurn("Wait for a thread.");
-      const waitRequest = yield* otherTool.awaitRequest();
-      yield* otherTool.respond({ requestId: waitRequest.id, decision: "cancel" });
-      yield* otherTool.awaitTerminal();
-
-      yield* serverSettings.updateSettings({ revokeCodexMcpToolApprovals: [saved] });
-      toolName = "delegate_task";
-      const afterRevoke = yield* second.thread.startTurn("Delegate again.");
-      const afterRevokeRequest = yield* afterRevoke.awaitRequest();
-      yield* afterRevoke.respond({ requestId: afterRevokeRequest.id, decision: "accept" });
-      yield* afterRevoke.awaitTerminal();
-      assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
-
-      const readOnly = yield* open("mcp-approval-write-failure").pipe(
-        Effect.provideService(ServerSettings.ServerSettingsService, {
-          ...serverSettings,
-          updateSettings: () =>
-            Effect.fail(new ServerSettingsError({ operation: "write-file", settingsPath: "test" })),
-        }),
-      );
-      const unsaved = yield* readOnly.thread.startTurn("Delegate with read-only settings.");
-      const unsavedRequest = yield* unsaved.awaitRequest();
-      yield* unsaved.respond({ requestId: unsavedRequest.id, decision: "acceptAlways" });
-      yield* unsaved.awaitTerminal();
-      assert.deepEqual(responses.at(-1), { action: "accept", content: {} });
-      assert.isTrue(
-        readOnly.harness
+        const first = yield* open("mcp-approval-first");
+        const original = yield* first.thread.startTurn("Use the tool.");
+        const request = yield* original.awaitRequest();
+        const item = first.harness
           .turnItems()
-          .some(
-            (entry) => entry.type === "system_notice" && entry.message.includes("delegate_task"),
-          ),
-      );
-      assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+          .findLast((entry) => entry.type === "approval_request");
+        assert.equal(
+          JSON.stringify(item).includes("Orchestration autonomy"),
+          initialTool === "t3_project_topic",
+        );
+        assert.deepEqual(
+          item?.options?.find((option) => option.decision === "acceptAlways"),
+          {
+            decision: "acceptAlways",
+            label: "Always allow in this project",
+            scope: "project",
+          },
+        );
+        yield* original.respond({ requestId: request.id, decision: "acceptAlways" });
+        yield* original.awaitTerminal();
+
+        const saved = {
+          projectId: first.thread.appThread.projectId,
+          instanceId: CODEX_DEFAULT_INSTANCE_ID,
+          server: "t3-code-direct",
+          tool: initialTool,
+        } as const;
+        assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [saved]);
+        const second = yield* open("mcp-approval-second");
+        yield* second.thread.turn("Use the tool in a new thread.");
+        assert.isEmpty(second.harness.requests());
+        assert.deepEqual(responses, [
+          { action: "accept", content: {} },
+          { action: "accept", content: {} },
+        ]);
+
+        toolName = "t3_thread_wait";
+        const otherTool = yield* second.thread.startTurn("Wait for a thread.");
+        const waitRequest = yield* otherTool.awaitRequest();
+        yield* otherTool.respond({ requestId: waitRequest.id, decision: "cancel" });
+        yield* otherTool.awaitTerminal();
+
+        yield* serverSettings.updateSettings({ revokeCodexMcpToolApprovals: [saved] });
+        toolName = initialTool;
+        const afterRevoke = yield* second.thread.startTurn("Delegate again.");
+        const afterRevokeRequest = yield* afterRevoke.awaitRequest();
+        yield* afterRevoke.respond({ requestId: afterRevokeRequest.id, decision: "accept" });
+        yield* afterRevoke.awaitTerminal();
+        assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
+
+        const readOnly = yield* open("mcp-approval-write-failure").pipe(
+          Effect.provideService(ServerSettings.ServerSettingsService, {
+            ...serverSettings,
+            updateSettings: () =>
+              Effect.fail(
+                new ServerSettingsError({ operation: "write-file", settingsPath: "test" }),
+              ),
+          }),
+        );
+        const unsaved = yield* readOnly.thread.startTurn("Use the tool with read-only settings.");
+        const unsavedRequest = yield* unsaved.awaitRequest();
+        yield* unsaved.respond({ requestId: unsavedRequest.id, decision: "acceptAlways" });
+        yield* unsaved.awaitTerminal();
+        assert.deepEqual(responses.at(-1), { action: "accept", content: {} });
+        assert.isTrue(
+          readOnly.harness
+            .turnItems()
+            .some((entry) => entry.type === "system_notice" && entry.message.includes(initialTool)),
+        );
+        assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([

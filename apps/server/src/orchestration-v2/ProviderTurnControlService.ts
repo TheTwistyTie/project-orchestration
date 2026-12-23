@@ -11,7 +11,7 @@ import {
   ThreadId,
   withMessageSenderNote,
 } from "@t3tools/contracts";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -279,12 +279,16 @@ export const layer: Layer.Layer<
             ? loaded.session
             : yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session)) {
-            if (input.subagent !== undefined) {
+            if (
+              input.subagent !== undefined ||
+              (yield* projections.findThread(input.threadId))?.pendingRestriction
+            ) {
               return yield* new ProviderTurnControlError({
                 threadId: input.threadId,
                 operation: "interrupt",
                 providerTurnId: input.providerTurnId,
-                cause: "No live provider session can confirm this subagent's outcome.",
+                unresponsive: true,
+                cause: "No live provider session can confirm the stop.",
               });
             }
             return;
@@ -330,11 +334,24 @@ export const layer: Layer.Layer<
           if (loaded.providerTurn.status === "running") {
             // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
             const { runAttemptId } = loaded.providerTurn;
-            yield* awaitSettled(input.threadId, {
+            const confirmed = yield* awaitSettled(input.threadId, {
               providerThreadId: input.providerThreadId,
               providerTurnId: input.providerTurnId,
               ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
             }).pipe(Effect.timeoutOption(INTERRUPT_CONFIRMATION_TIMEOUT));
+            // A Stop acknowledgement cannot authorize a permission change.
+            if (
+              Option.isNone(confirmed) &&
+              (yield* projections.findThread(input.threadId))?.pendingRestriction
+            ) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                unresponsive: true,
+                cause: "The provider did not confirm that the turn ended.",
+              });
+            }
           }
         },
         (effect, input) =>
@@ -436,6 +453,21 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const thread = yield* projections.getThread(input.threadId);
+          const latest = thread.permissionHistory?.at(-1);
+          if (
+            thread.pendingRestriction ||
+            (run.permissionRevision !== undefined
+              ? run.permissionRevision !== (thread.permissionRevision ?? 0)
+              : latest && Date.parse(latest.at) >= DateTime.toEpochMillis(storedMessage.createdAt))
+          ) {
+            return yield* new ProviderTurnControlError({
+              threadId: input.threadId,
+              operation: "steer",
+              providerTurnId: input.providerTurnId,
+              cause: "Permissions changed before steering could be delivered.",
+            });
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

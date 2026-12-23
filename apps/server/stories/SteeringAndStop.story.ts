@@ -519,6 +519,78 @@ describe("Spec: Thread Stop & Held Queues", () => {
     },
   );
 
+  it.effect(
+    "holds a restriction after an acknowledged interrupt until the provider confirms completion",
+    () => {
+      const t = Thread.ref("restriction-timeout");
+      const scenario = Story.make({
+        name: "restriction-timeout",
+        providers: { codex: { driver: "codex", hasPendingBackgroundWork: Effect.succeed(false) } },
+      });
+      return scenario(
+        Story.runningTurn(t, "stop me"),
+        Story.when(Thread.setRuntimeMode(t, "approval-required", "full-access")),
+        Story.call(Provider.interruptTurn, { threadId: t }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("2 seconds"),
+        Story.runs(t, ["running"]),
+        Story.projection(t, (p) => {
+          assert.equal(p.thread.runtimeMode, "full-access");
+          assert.equal(p.thread.pendingRestriction?.mode, "approval-required");
+          assert.isTrue(
+            p.turnItems.some(
+              (item) => item.type === "run_interrupt_request" && item.unresponsiveAt !== undefined,
+            ),
+          );
+        }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.projection(t, (p) => {
+          assert.equal(p.thread.runtimeMode, "approval-required");
+          assert.isUndefined(p.thread.pendingRestriction);
+        }),
+      );
+    },
+  );
+
+  it.effect("holds a restriction through provider refusal and late worker exit", () => {
+    const t = Thread.ref("restriction-refusal");
+    let busy = true;
+    const scenario = Story.make({
+      name: "restriction-refusal",
+      providers: { codex: { driver: "codex", hasPendingBackgroundWork: Effect.sync(() => busy) } },
+    });
+    return scenario(
+      Story.runningTurn(t, "start a worker"),
+      Story.when(Thread.setRuntimeMode(t, "approval-required", "full-access")),
+      Story.call(Provider.interruptTurn, { threadId: t }),
+      Story.fail(
+        Provider.interruptTurn,
+        (call) =>
+          new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+            driver: call.driver,
+            providerThreadId: call.providerThreadId,
+            providerTurnId: call.providerTurnId,
+            timeoutMs: 10000,
+          }),
+      ),
+      Story.runs(t, ["running"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.setRuntimeMode(t, "approval-required", "full-access")),
+      Story.rejected("OrchestratorDispatchError", /Restriction still pending/),
+      Story.projection(t, (p) => {
+        assert.equal(p.thread.runtimeMode, "full-access");
+        assert.equal(p.thread.pendingRestriction?.mode, "approval-required");
+        busy = false;
+      }),
+      Story.when(Thread.setRuntimeMode(t, "approval-required", "full-access")),
+      Story.projection(t, (p) => {
+        assert.equal(p.thread.runtimeMode, "approval-required");
+        assert.isUndefined(p.thread.pendingRestriction);
+        assert.equal(p.thread.permissionHistory?.length, 1);
+      }),
+    );
+  });
+
   it.effect("interrupts active background work items and holds queued follow-ups on Stop", () => {
     const t1 = Thread.ref("stop-background-work");
     return story(

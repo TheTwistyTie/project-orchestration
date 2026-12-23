@@ -328,7 +328,19 @@ export const layerExecutor: Layer.Layer<
                       request.type,
                       Cause.pretty(Cause.fail(cause)),
                     ),
-                  () => Effect.succeed({ unresponsive: false, outcome: undefined } as const),
+                  () =>
+                    projectionStore.findThread(effect.threadId).pipe(
+                      Effect.map(
+                        (thread) =>
+                          ({
+                            unresponsive: Boolean(thread?.pendingRestriction),
+                            outcome: undefined,
+                          }) as const,
+                      ),
+                      Effect.orElseSucceed(
+                        () => ({ unresponsive: true, outcome: undefined }) as const,
+                      ),
+                    ),
                 ),
                 Effect.andThen(({ unresponsive, outcome }) =>
                   unresponsive
@@ -532,50 +544,74 @@ export const layerExecutor: Layer.Layer<
               );
           case "runtime-request.respond": {
             const requestId = effect.request.requestId;
-            return runtimeRequests
-              .respond({
-                threadId: effect.threadId,
-                providerSessionId: effect.request.providerSessionId,
-                requestId: effect.request.requestId,
-                ...(effect.request.decision === undefined
-                  ? {}
-                  : { decision: effect.request.decision }),
-                ...(effect.request.feedback === undefined
-                  ? {}
-                  : { feedback: effect.request.feedback }),
-                ...(effect.request.answers === undefined
-                  ? {}
-                  : { answers: effect.request.answers }),
-              })
-              .pipe(
-                Effect.tapCause((cause) =>
-                  willRetry || Cause.hasInterruptsOnly(cause)
-                    ? Effect.void
-                    : threads
-                        .dispatch({
-                          type: "runtime-request.delivery.fail",
-                          commandId: CommandId.make(`${effect.commandId}:delivery-failed`),
-                          threadId: effect.threadId,
-                          requestId,
-                        })
-                        .pipe(
-                          Effect.catchCause((recordCause) =>
-                            Effect.logWarning("Failed to record answer delivery failure", {
-                              effectId: effect.id,
-                              cause: recordCause,
-                            }),
-                          ),
-                        ),
-                ),
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationEffectExecutionError({
-                      effectId: effect.id,
-                      effectType: effect.request.type,
-                      cause,
+            const decision = effect.request.decision;
+            const send = runtimeRequests.respond({
+              threadId: effect.threadId,
+              providerSessionId: effect.request.providerSessionId,
+              requestId: effect.request.requestId,
+              decisionCommandId: effect.commandId,
+              claim: threads
+                .dispatch({
+                  type: "runtime-request.delivery.begin",
+                  commandId: CommandId.make(`${effect.commandId}:delivery-begin`),
+                  decisionCommandId: effect.commandId,
+                  threadId: effect.threadId,
+                  requestId,
+                })
+                .pipe(Effect.map((result) => !result.replayed && result.storedEvents.length > 0)),
+              ...(effect.request.decision === undefined
+                ? {}
+                : { decision: effect.request.decision }),
+              ...(effect.request.feedback === undefined
+                ? {}
+                : { feedback: effect.request.feedback }),
+              ...(effect.request.answers === undefined ? {} : { answers: effect.request.answers }),
+            });
+            return send.pipe(
+              Effect.tap(() =>
+                decision === undefined
+                  ? Effect.void
+                  : threads.dispatch({
+                      type: "runtime-request.delivery.confirm",
+                      threadId: effect.threadId,
+                      requestId,
+                      decisionCommandId: effect.commandId,
+                      commandId: CommandId.make(`${effect.commandId}:delivery-confirmed`),
                     }),
-                ),
-              );
+              ),
+              Effect.catchCause((cause) =>
+                Effect.gen(function* () {
+                  if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause);
+                  const record = yield* projectionStore.getRuntimeRequest(
+                    effect.threadId,
+                    requestId,
+                  );
+                  if (record?.deliveryStatus === "delivered") return;
+                  const claimed = record?.deliveryStatus === "sending";
+                  if (!claimed && willRetry) return yield* Effect.failCause(cause);
+                  yield* threads.dispatch({
+                    type: "runtime-request.delivery.fail",
+                    decisionCommandId: effect.commandId,
+                    commandId: CommandId.make(`${effect.commandId}:delivery-failed`),
+                    threadId: effect.threadId,
+                    requestId,
+                  });
+                  if (!claimed) return yield* Effect.failCause(cause);
+                  yield* Effect.logWarning(
+                    "Approval delivery uncertain. A fresh decision is required.",
+                    { effectId: effect.id },
+                  );
+                }),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           }
           case "provider-thread.rollback":
             return checkpointRollback

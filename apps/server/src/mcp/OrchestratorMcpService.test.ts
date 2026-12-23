@@ -3237,6 +3237,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           yield* orchestrator.dispatch({
             type: "thread.runtime-mode.set",
             commandId: CommandId.make("raise-created-thread"),
+            expectedRuntimeMode: "approval-required",
+            expectedPermissionRevision: 0,
             threadId: raisedId,
             runtimeMode: "full-access",
           });

@@ -17,6 +17,7 @@ import {
   AuthProvidersManageScope,
   AuthEnvironmentMaintainScope,
   AuthFilesystemReadScope,
+  AuthSourceControlWriteScope,
   AuthFilesystemWriteScope,
   AuthDiagnosticsReadScope,
   AuthOrchestrationOperateScope,
@@ -103,6 +104,18 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverRemoveKeybinding]: AuthSettingsWriteScope,
   [WS_METHODS.serverGetStorageCleanupReport]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
+  [WS_METHODS.subscribeProjectOwnership]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectOwnershipRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectPermissions]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectSafety]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectQueue]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectExchanges]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectJournal]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectIndependent]: AuthSettingsWriteScope,
+  [WS_METHODS.projectKnowledgeRefresh]: AuthSettingsWriteScope,
+  [WS_METHODS.projectPlan]: AuthSettingsWriteScope,
+  [WS_METHODS.projectCoordinatorSetup]: AuthSettingsWriteScope,
+  [WS_METHODS.projectOwnershipChange]: AuthSettingsWriteScope,
   [WS_METHODS.serverGetSettings]: AuthOrchestrationReadScope,
   [WS_METHODS.toolsList]: AuthOrchestrationReadScope,
   // Other agents' configs can name private URLs and commands; only someone who manages agents sees them.
@@ -355,6 +368,25 @@ const requiredScopesForRpcCall = (
         : AuthOrchestrationReadScope,
     ];
   }
+  if (
+    method === WS_METHODS.projectPlan ||
+    method === WS_METHODS.projectCoordinatorSetup ||
+    method === WS_METHODS.projectKnowledgeRefresh
+  )
+    return [AuthOrchestrationReadScope, AuthSettingsWriteScope, AuthOrchestrationOperateScope];
+  if (method === WS_METHODS.projectIndependent)
+    return [
+      AuthSettingsWriteScope,
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+      AuthSourceControlWriteScope,
+    ];
+  if (
+    method === WS_METHODS.projectSafety ||
+    method === WS_METHODS.projectOwnershipChange ||
+    method === WS_METHODS.projectJournal
+  )
+    return [AuthSettingsWriteScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (

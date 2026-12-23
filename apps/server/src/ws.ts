@@ -1,3 +1,6 @@
+import { localPilot } from "./project/LocalPilot.ts";
+import { EventSinkV2 } from "./orchestration-v2/EventSink.ts";
+import { copyProjectBrief } from "./project/ProjectBrief.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -18,7 +21,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
-import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
+import { PermissionActor, CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
@@ -287,6 +290,9 @@ import { refreshPushedPullRequests } from "./git/refreshPushedPullRequests.ts";
 import { linkCreatedPullRequest } from "./git/linkCreatedPullRequest.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
+import { ProjectOwnershipError } from "@t3tools/contracts";
+import { makeIndependent } from "./project/IndependentProject.ts";
+import { makeKnowledge, initialBrief } from "./project/ProjectKnowledge.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
@@ -322,6 +328,7 @@ import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
+import { makeProjectOwnership } from "./project/ProjectOwnership.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
@@ -357,6 +364,15 @@ import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
+const isReceiptOrchestratorProjectionError = Schema.is(Orchestrator.OrchestratorProjectionError);
+const isReceiptProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
+const isReceiptOrchestratorCommandPreviouslyRejectedError = Schema.is(
+  Orchestrator.OrchestratorCommandPreviouslyRejectedError,
+);
+const isReceiptOrchestratorCommandRejectedError = Schema.is(
+  Orchestrator.OrchestratorCommandRejectedError,
+);
+const isReceiptOrchestratorDispatchError = Schema.is(Orchestrator.OrchestratorDispatchError);
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
@@ -1231,6 +1247,14 @@ const pickServerWsRpcGroup = <const Tags extends ReadonlyArray<ServerWsRpc["_tag
 const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverGetConfig,
   WS_METHODS.subscribeServerConfig,
+  WS_METHODS.subscribeProjectOwnership,
+  WS_METHODS.projectJournal,
+  WS_METHODS.projectExchanges,
+  WS_METHODS.projectQueue,
+  WS_METHODS.projectSafety,
+  WS_METHODS.projectPermissions,
+  WS_METHODS.projectOwnershipRead,
+  WS_METHODS.projectOwnershipChange,
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.serverUpsertKeybinding,
@@ -1263,7 +1287,13 @@ const ORCHESTRATION_READ_WS_RPC_TAGS = [
 ] as const;
 export const OrchestrationReadWsRpcGroup = pickServerWsRpcGroup(ORCHESTRATION_READ_WS_RPC_TAGS);
 
-const ORCHESTRATION_DISPATCH_WS_RPC_TAGS = [ORCHESTRATION_V2_WS_METHODS.dispatchCommand] as const;
+const ORCHESTRATION_DISPATCH_WS_RPC_TAGS = [
+  ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+  WS_METHODS.projectIndependent,
+  WS_METHODS.projectKnowledgeRefresh,
+  WS_METHODS.projectPlan,
+  WS_METHODS.projectCoordinatorSetup,
+] as const;
 export const OrchestrationDispatchWsRpcGroup = pickServerWsRpcGroup(
   ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
 );
@@ -2272,6 +2302,20 @@ export const layerServerConfigWsRpc = (options: {
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const journalIdentity = {
+        actor: currentSession.subject,
+        device: NodeCrypto.createHash("sha256")
+          .update(currentSession.proofKeyThumbprint ?? currentSession.sessionId)
+          .digest("hex")
+          .slice(0, 12),
+      };
+      const ownership = makeProjectOwnership(
+        yield* SqlClient.SqlClient,
+        yield* serverEnvironment.getEnvironmentId,
+        serverSettings.getSettings,
+        managedFolders.isScratchProject,
+        localPilot(config.baseDir),
+      );
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const hostResources = yield* HostResources.HostResources;
@@ -2454,6 +2498,29 @@ export const layerServerConfigWsRpc = (options: {
             workspaceSnapshotsOnDemand: false,
             deferOpenDiscovery: false,
           }),
+        [WS_METHODS.subscribeProjectOwnership]: ({ projectId }) => ownership.watch(projectId),
+        [WS_METHODS.projectPermissions]: (input) => ownership.permissions(input),
+        [WS_METHODS.projectSafety]: (input) =>
+          localPilot(config.baseDir) &&
+          (input.operation.type === "checkpoint" || input.operation.type === "compare")
+            ? Effect.fail(
+                new ProjectOwnershipError({
+                  message: "Device comparisons are disabled in the local pilot.",
+                }),
+              )
+            : ownership.safety(input, journalIdentity),
+        [WS_METHODS.projectQueue]: (input) => ownership.queue(input),
+        [WS_METHODS.projectExchanges]: (input) => ownership.exchanges(input),
+        [WS_METHODS.projectJournal]: (input) => ownership.journal(input, journalIdentity),
+        [WS_METHODS.projectOwnershipRead]: ({ projectId }) => ownership.read(projectId),
+        [WS_METHODS.projectOwnershipChange]: (input) =>
+          input.independent ||
+          input.requestId.startsWith("checkout:") ||
+          (localPilot(config.baseDir) && input.action === "reserve")
+            ? Effect.fail(
+                new ProjectOwnershipError({ message: "Use the independent checkout command." }),
+              )
+            : ownership.change(input, journalIdentity),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -3129,6 +3196,11 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
                   new OrchestrationV2GetThreadProjectionError({
                     threadId: input.threadId,
                     message: `Failed to load orchestration V2 thread ${input.threadId}`,
+                    ...(isReceiptOrchestratorProjectionError(cause) &&
+                    isReceiptProjectionStoreThreadNotFoundError(cause.cause) &&
+                    cause.cause.threadId === input.threadId
+                      ? { threadMissing: true }
+                      : {}),
                     cause,
                   }),
               ),
@@ -3190,7 +3262,68 @@ export const layerOrchestrationDispatchWsRpc = (options: {
           { discard: true },
         ).pipe(Effect.ignore);
       };
+      const providers = yield* ProviderRegistry.ProviderRegistry;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const registry = yield* ServerEnvironment.ServerEnvironment;
+      const ownership = makeProjectOwnership(
+        yield* SqlClient.SqlClient,
+        yield* registry.getEnvironmentId,
+        (yield* ServerSettings.ServerSettingsService).getSettings,
+        (yield* ManagedProjectFolders.ManagedProjectFolders).isScratchProject,
+        localPilot((yield* ServerConfig.ServerConfig).baseDir),
+      );
+      const independent = yield* makeIndependent;
+      const refreshKnowledge = yield* makeKnowledge;
+      const projectSink = yield* EventSinkV2;
+      const briefFs = yield* FileSystem.FileSystem;
+      const briefConfig = yield* ServerConfig.ServerConfig;
       return OrchestrationDispatchWsRpcGroup.of({
+        [WS_METHODS.projectIndependent]: (input) =>
+          independent(
+            ownership,
+            input,
+            {
+              actor: currentSession.subject,
+              device: NodeCrypto.createHash("sha256")
+                .update(currentSession.proofKeyThumbprint ?? currentSession.sessionId)
+                .digest("hex")
+                .slice(0, 12),
+            },
+            (command) => startup.enqueueCommand(management.dispatch(command)),
+          ),
+        [WS_METHODS.projectKnowledgeRefresh]: (input) => refreshKnowledge(ownership, input),
+        [WS_METHODS.projectPlan]: (input) =>
+          ownership.plan(
+            input,
+            (command) => startup.enqueueCommand(management.dispatch(command)),
+            (command) => startup.enqueueCommand(management.dispatch(command)),
+            {
+              actor: currentSession.subject,
+              device: NodeCrypto.createHash("sha256")
+                .update(currentSession.proofKeyThumbprint ?? currentSession.sessionId)
+                .digest("hex")
+                .slice(0, 12),
+            },
+            (id) =>
+              management.getThreadSnapshot(id).pipe(
+                Effect.map(({ projection: p }) =>
+                  p.thread.projectId === input.projectId &&
+                  !p.thread.pendingRestriction &&
+                  !p.thread.archivedAt &&
+                  !p.thread.deletedAt
+                    ? initialBrief(p)
+                    : null,
+                ),
+                Effect.orElseSucceed(() => null),
+              ),
+            (from, to, id, source) =>
+              copyProjectBrief(briefFs, briefConfig.attachmentsDir, from, to, id, source),
+            projectSink.commitRejectedCommand,
+          ),
+        [WS_METHODS.projectCoordinatorSetup]: (input) =>
+          ownership.activate(input, providers.getProviders, (command) =>
+            startup.enqueueCommand(management.dispatch(command)),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -3228,6 +3361,13 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       )
                   ).pipe(
                     Effect.provide(intakeContext),
+                    Effect.provideService(PermissionActor, {
+                      actor: currentSession.subject,
+                      device: NodeCrypto.createHash("sha256")
+                        .update(currentSession.proofKeyThumbprint ?? currentSession.sessionId)
+                        .digest("hex")
+                        .slice(0, 12),
+                    }),
                     Effect.provideService(
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
@@ -3246,6 +3386,11 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       commandId: command.commandId,
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
+                      ...(isReceiptOrchestratorCommandPreviouslyRejectedError(cause) ||
+                      isReceiptOrchestratorCommandRejectedError(cause) ||
+                      (isReceiptOrchestratorDispatchError(cause) && cause.rejected)
+                        ? { rejected: true }
+                        : {}),
                       ...(detail === undefined ? {} : { detail }),
                       cause,
                     });

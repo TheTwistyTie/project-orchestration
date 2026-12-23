@@ -72,6 +72,7 @@ type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
   generateThreadTitle: "thread_title",
+  generateProjectSummary: "project_summary",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
@@ -314,7 +315,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         requestedModel;
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
-      const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
+      const launchArgs =
+        operation === "generateProjectSummary" && !resolved
+          ? undefined
+          : resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
       const reasoningEffort =
         (fellBack
           ? undefined
@@ -366,6 +370,28 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...execLaunchArgs,
           // A user's MCP server could act on the text-generation prompt.
           ...CODEX_NO_PLUGIN_ARGS,
+          ...(operation === "generateProjectSummary"
+            ? [
+                "--config",
+                "features.shell_tool=false",
+                "--config",
+                "features.multi_agent=false",
+                "--config",
+                "features.multi_agent_v2=false",
+                "--config",
+                "agents.enabled=false",
+                "--config",
+                "features.memories=false",
+                "--config",
+                "project_doc_max_bytes=0",
+                "--config",
+                "features.view_image_tool=false",
+                "--config",
+                "features.web_search_request=false",
+                "--config",
+                'web_search="disabled"',
+              ]
+            : []),
           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),

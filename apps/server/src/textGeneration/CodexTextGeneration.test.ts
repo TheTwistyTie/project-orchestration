@@ -188,6 +188,30 @@ function withFakeCodexEnv<A, E, R>(
 }
 
 it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
+  it.effect("disables agent and shell tools for project knowledge", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({
+          summary: "Goal",
+          direction: "",
+          questions: "",
+          plan: "",
+          decisions: "",
+        }),
+        requireArg:
+          "features.shell_tool=false --config features.multi_agent=false --config features.multi_agent_v2=false --config agents.enabled=false",
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const result = yield* service.generateProjectSummary!({
+            cwd: process.cwd(),
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            prompt: "project records",
+          });
+          expect(result.summary).toBe("Goal");
+        }),
+    ),
+  );
   it.effect("kills a stalled exec CLI when its request is interrupted", () =>
     Effect.gen(function* () {
       const probe = yield* makeProcessProbe;

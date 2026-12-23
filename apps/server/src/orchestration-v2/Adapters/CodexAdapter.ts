@@ -7393,7 +7393,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeItemId: nativeRequestId,
               nativeRequestId,
               requestKind: "mcp-elicitation",
-              prompt: payload.message,
+              prompt:
+                projectApproval?.tool === "t3_project_topic"
+                  ? payload.message +
+                    "\n\nOrchestration autonomy · Always allow in this project lets this Codex connection list and propose topics and create plans you approve. It does not approve plans, start work or change file permissions."
+                  : payload.message,
               // T3 Code asking is the app itself, so there is no other app to name.
               ...(ownRequest === undefined
                 ? { appName: described.appName }
@@ -9769,6 +9773,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
+            // A Windows worker can still belong to the kill job after its command has completed.
+            if (client.windowsShellThreads !== undefined) {
+              const ids = yield* client.windowsShellThreads;
+              if (
+                ids.some(
+                  (id) =>
+                    id === providerThread.nativeThreadRef?.nativeId ||
+                    appThreadByNativeThread.get(id) === providerThread.appThreadId,
+                )
+              )
+                return true;
+            }
             const contexts = [
               ...(yield* Ref.get(activeTurns)).values(),
               ...(yield* Ref.get(settledTurns)).values(),

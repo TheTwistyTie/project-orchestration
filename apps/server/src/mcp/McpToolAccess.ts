@@ -1,3 +1,6 @@
+import { checkAgent } from "../project/ProjectCapacity.ts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   type EnvironmentId,
   type OrchestrationV2LinkOrigin,
@@ -300,6 +303,29 @@ export const startsThreads = <P, A, E, R>(
   linked: "stamped" | { readonly refused: string },
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
+    if (caller.caller) {
+      const folders = yield* Effect.serviceOption(ManagedProjectFolders);
+      if (
+        Option.isSome(folders) &&
+        (yield* folders.value.isScratchProject(caller.caller.projectId))
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Promote Quick work before launching additional threads.",
+        });
+      const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+      if (Option.isSome(sql))
+        yield* checkAgent(sql.value, caller.caller.projectId, caller.caller.id).pipe(
+          Effect.tapError((e) => Effect.logDebug("Project launch refused", e._tag)),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Use project plans or a supervised delegated task.",
+              }),
+          ),
+        );
+    }
     const requested = modes(params);
     return {
       runtimeMode: yield* resolveRuntimeMode(caller.limits.runtimeMode, requested.runtimeMode),

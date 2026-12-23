@@ -1,3 +1,4 @@
+import { localPilot } from "../project/LocalPilot.ts";
 import {
   EnvironmentId,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -205,6 +206,9 @@ export const make = Effect.gen(function* () {
     { concurrency: "unbounded" },
   ).pipe(Effect.forkScoped);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const pilot = localPilot(serverConfig.baseDir);
+  if (pilot && serverSettings.managedPolicy?.limits?.linkedEnvironments !== false)
+    return yield* Effect.die("Local pilot requires the managed device restrictions.");
   const launcher = yield* resolveServiceLauncherMode();
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",
@@ -263,6 +267,7 @@ export const make = Effect.gen(function* () {
       projectProviderInstanceOverrides: true,
       threadSnooze: true,
       threadForceStop: true,
+      permissionRevisions: true,
       hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,
@@ -323,8 +328,26 @@ export const make = Effect.gen(function* () {
       threadImport: true,
       runScopedThreadWait: true,
       mcpApprovalCodes: true,
-      peerLinkPairingCodes: true,
+      peerLinkPairingCodes: !pilot,
       mcpHostedApproval: true,
+      projectDashboard: true,
+      projectOwnership: true,
+      independentOrchestration: !pilot,
+      projectLiveSync: !pilot,
+      projectCoordinator: true,
+      projectKnowledge: true,
+      projectIndependent: !pilot,
+      projectTopics: true,
+      projectJournal: true,
+      projectExchanges: true,
+      projectPlanning: true,
+      projectQueue: true,
+      projectSafety: true,
+      projectDecisions: true,
+      projectQuestions: true,
+      projectPermissions: true,
+      projectQueueControl: true,
+      dashboardDirectory: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
       htmlPreviewTheme: true,

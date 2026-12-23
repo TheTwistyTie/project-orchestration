@@ -603,6 +603,7 @@ const make = Effect.gen(function* () {
     const pruneOffWindowMessages = options?.pruneOffWindowMessages === true;
     const snapshot = yield* orchestrator
       .getThreadSnapshotWindow(thread.id, {
+        omitOffWindowDecisions: true,
         rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
         userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
         pruneOffWindowMessages,

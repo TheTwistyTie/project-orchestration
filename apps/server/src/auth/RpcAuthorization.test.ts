@@ -1002,3 +1002,74 @@ it.effect("requires provider management to send /logout through chat", () =>
     ]);
   }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "ownership changes require settings and orchestration authority on the same session",
+  () =>
+    Effect.gen(function* () {
+      const method = WS_METHODS.projectOwnershipChange;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+        ),
+      );
+      const home = ProjectId.make("mobile");
+      const registry = EnvironmentId.make("gaming");
+      const input = {
+        registry,
+        requestId: "register",
+        projectId: home,
+        logicalId: null,
+        action: "register" as const,
+        destination: null,
+        directoryRevision: 1,
+        revision: 0,
+      };
+      let handled = 0;
+      const client = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              group.toLayerHandler(method, () =>
+                Effect.sync(() => {
+                  handled++;
+                  return {
+                    version: 1 as const,
+                    registry,
+                    owner: home,
+                    home,
+                    pending: null,
+                    revision: 1,
+                    logicalId: "id",
+                    members: [home],
+                  };
+                }),
+              ),
+              RpcAuthorization.layer(scopes),
+            ),
+          ),
+        );
+      for (const [grant, missing] of [
+        [AuthSettingsWriteScope, AuthOrchestrationOperateScope],
+        [AuthOrchestrationOperateScope, AuthSettingsWriteScope],
+        [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+      ] as const) {
+        const only = yield* client([grant]);
+        expect(yield* only[method](input).pipe(Effect.flip)).toMatchObject({
+          requiredPermission: missing,
+        });
+      }
+      expect(handled).toBe(0);
+      const noRead = yield* client([AuthSettingsWriteScope, AuthOrchestrationOperateScope]);
+      expect(yield* noRead[method](input).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: AuthOrchestrationReadScope,
+      });
+      const authorized = yield* client([
+        AuthSettingsWriteScope,
+        AuthOrchestrationOperateScope,
+        AuthOrchestrationReadScope,
+      ]);
+      yield* authorized[method](input);
+      expect(handled).toBe(1);
+    }),
+);

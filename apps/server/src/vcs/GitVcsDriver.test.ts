@@ -1,3 +1,6 @@
+import { ProjectOwnershipError } from "@t3tools/contracts";
+import { reviewIntegration } from "../project/ProjectIntegration.ts";
+import { ensureCheckout } from "../project/IndependentProject.ts";
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1816,10 +1819,14 @@ it.effect.each(["ignored", "ordinary", "ignored beside a large import"])(
       if (kind === "ignored beside a large import") {
         // Quoted as octal, each set of paths lists more than the 16 MiB output cap: one is
         // committed and later ignored, the other a staged import.
-        const deep = path.join(...Array.from({ length: 12 }, () => "記事資料集目録".repeat(12)));
+        // Keep the same output pressure under macOS PATH_MAX and short Windows paths.
+        const platform = yield* HostProcess.Platform;
+        const depth = platform === "darwin" ? 3 : platform === "win32" ? 2 : 12;
+        const fileCount = 18000 / depth;
+        const deep = path.join(...Array.from({ length: depth }, () => "記事資料集目録".repeat(12)));
         for (const folder of ["committed", "imported"]) {
           yield* fs.makeDirectory(path.join(cwd, folder, deep), { recursive: true });
-          for (let index = 0; index < 1500; index++) {
+          for (let index = 0; index < fileCount; index++) {
             yield* fs.writeFileString(path.join(cwd, folder, deep, `${index}.txt`), "x\n");
           }
           yield* git(["-C", cwd, "add", "--", folder]);
@@ -2541,4 +2548,146 @@ it.effect("GitVcsDriver meters each git command once under its operation", () =>
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
+);
+
+it.effect(
+  "isolates independent checkouts at a pinned commit across retries and source changes",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "independent-" });
+      const cwd = path.join(root, "source");
+      yield* fs.makeDirectory(cwd);
+      yield* runGit(cwd, ["init"]);
+      const commit = () =>
+        runGit(cwd, [
+          "-c",
+          "user.email=test@test.com",
+          "-c",
+          "user.name=Test",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "Base",
+        ]);
+      yield* commit();
+      const base = (yield* git.execute({
+        operation: "test.base",
+        cwd,
+        args: ["rev-parse", "HEAD"],
+      })).stdout.trim();
+      const branch = "t3/orchestration-" + SecureRandom.uuidV4Unsafe();
+      yield* commit();
+      const open = (name: string) => ensureCheckout(git, cwd, root, name, base);
+      const orphan = "t3/orchestration-" + SecureRandom.uuidV4Unsafe();
+      yield* runGit(cwd, ["branch", orphan, base]);
+      const recovered = yield* open(orphan);
+      assert.equal(yield* git.readCurrentBranch(recovered), orphan);
+      const first = yield* open(branch);
+      assert.equal(yield* open(branch), first);
+      assert.notEqual(yield* open("t3/orchestration-" + SecureRandom.uuidV4Unsafe()), first);
+      yield* fs.writeFileString(path.join(first, "change.txt"), "local");
+      assert.isFalse(yield* fs.exists(path.join(cwd, "change.txt")));
+      yield* Effect.flip(open(branch));
+      yield* Effect.flip(open("../source"));
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("reviews disposable independent branches, overlap and exact fast-forward approval", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem,
+      path = yield* Path.Path,
+      git = yield* GitVcsDriver.GitVcsDriver;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "checkpoint-h-" });
+    const source = path.join(root, "owner");
+    yield* fs.makeDirectory(source);
+    yield* runGit(source, ["init", "-b", "main"]);
+    const commit = (cwd: string, file: string, content: string) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(path.join(cwd, file), content);
+        yield* runGit(cwd, ["add", file]);
+        yield* runGit(cwd, [
+          "-c",
+          "user.name=Sandbox",
+          "-c",
+          "user.email=sandbox@example.invalid",
+          "commit",
+          "-m",
+          "fixture",
+        ]);
+      });
+    yield* commit(source, "shared.txt", "base");
+    const base = (yield* git.execute({
+      operation: "fixture",
+      cwd: source,
+      args: ["rev-parse", "HEAD"],
+    })).stdout.trim();
+    const branch = "t3/orchestration-" + SecureRandom.uuidV4Unsafe();
+    const checkout = yield* ensureCheckout(git, source, root, branch, base);
+    const compare = (approval: Parameters<typeof reviewIntegration>[5] = null) =>
+      reviewIntegration(git, source, checkout, branch, base, approval, Effect.void);
+    // A second, disposable clone simulates a peer sharing committed work.
+    const peer = path.join(root, "peer");
+    yield* runGit(root, ["clone", "--no-local", source, peer]);
+    yield* commit(peer, "scene.txt", "first");
+    yield* runGit(checkout, ["fetch", peer, "main"]);
+    yield* runGit(checkout, ["merge", "--ff-only", "FETCH_HEAD"]);
+    assert.isFalse(yield* fs.exists(path.join(source, "scene.txt")));
+    const first = yield* compare();
+    assert.equal(first.status, "fast-forward");
+    assert.include(first.diff, "+first");
+    yield* commit(checkout, "scene.txt", "second");
+    yield* Effect.flip(compare(first));
+    const fresh = yield* compare();
+    yield* Effect.flip(
+      reviewIntegration(
+        git,
+        source,
+        checkout,
+        branch,
+        base,
+        fresh,
+        Effect.fail(new ProjectOwnershipError({ message: "Transferred" })),
+      ),
+    );
+    yield* Effect.flip(
+      reviewIntegration(
+        git,
+        source,
+        checkout,
+        branch,
+        base,
+        fresh,
+        git
+          .execute({ operation: "fixture", cwd: source, args: ["switch", "-c", "alternate"] })
+          .pipe(Effect.orDie, Effect.asVoid),
+      ),
+    );
+    assert.isFalse(yield* fs.exists(path.join(source, "scene.txt")));
+    yield* runGit(source, ["switch", "main"]);
+    yield* fs.writeFileString(path.join(source, "scratch.txt"), "keep");
+    assert.equal((yield* compare()).status, "dirty");
+    yield* Effect.flip(compare(fresh));
+    yield* fs.remove(path.join(source, "scratch.txt"));
+    assert.equal((yield* compare(fresh)).status, "merged");
+    assert.equal(yield* fs.readFileString(path.join(source, "scene.txt")), "second");
+    assert.equal((yield* compare()).status, "integrated");
+    yield* commit(checkout, "tip.txt", "incoming");
+    const beforeMove = yield* compare();
+    yield* commit(source, "shared.txt", "owner");
+    yield* Effect.flip(compare(beforeMove));
+    yield* commit(checkout, "peer.txt", "remote");
+    assert.equal((yield* compare()).status, "diverged");
+    yield* commit(checkout, "shared.txt", "peer");
+    const conflict = yield* compare();
+    assert.deepEqual(conflict.overlap, ["shared.txt"]);
+    assert.deepEqual(conflict.conflicts, ["shared.txt"]);
+    assert.ok(conflict.localChanges?.includes("shared.txt"));
+    yield* Effect.flip(compare(conflict));
+    assert.equal(yield* fs.readFileString(path.join(source, "shared.txt")), "owner");
+    yield* runGit(checkout, ["switch", "-c", "wrong-branch"]);
+    yield* Effect.flip(compare());
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );

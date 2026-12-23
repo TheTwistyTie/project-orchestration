@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CommandId,
   EventId,
   type ManagedPolicySummary,
   type ModelSelection,
@@ -359,6 +360,24 @@ it.layer(
         refused.message,
         "Example Corp limits threads to Auto-accept edits. Switch this thread's mode to continue.",
       );
+      const pending = yield* policy
+        .resolve({
+          thread: {
+            ...makeThread({ now, worktreePath: "/work", runtimeMode: "auto-accept-edits" }),
+            pendingRestriction: {
+              id: CommandId.make("pending"),
+              actor: "test",
+              device: "test",
+              previous: "auto-accept-edits",
+              mode: "approval-required",
+              source: "explicit",
+              at: DateTime.formatIso(now),
+            },
+          },
+          modelSelection,
+        })
+        .pipe(Effect.flip);
+      assert.match(pending.message, /being restricted/);
       const allowed = yield* resolve("auto-accept-edits");
       assert.equal(allowed.runtimeMode, "auto-accept-edits");
       assert.equal(allowed.maxRuntimeMode, "auto-accept-edits");

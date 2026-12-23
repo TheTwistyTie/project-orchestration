@@ -459,6 +459,21 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect("creates a project manifest once without replacing existing contents", () =>
+      Effect.gen(function* () {
+        const fs = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const input = {
+          cwd,
+          relativePath: ".t3/project.json",
+          contents: "first",
+          createOnly: true,
+        };
+        yield* fs.writeFile(input);
+        yield* Effect.flip(fs.writeFile({ ...input, contents: "second" }));
+        expect((yield* fs.readFile(input)).contents).toBe("first");
+      }),
+    );
     it.effect("rejects writes by absolute path", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;

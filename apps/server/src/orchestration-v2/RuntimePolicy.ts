@@ -46,9 +46,12 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
     runtimeMode: RuntimeMode,
     maxRuntimeMode: RuntimeMode,
     organization: Schema.String,
+    pendingRestriction: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
+    if (this.pendingRestriction)
+      return "Permissions are being restricted. Wait for the execution host to confirm the change.";
     return `${managedRuntimeModeCeilingMessage(this.organization, this.maxRuntimeMode)} Switch this thread's mode to continue.`;
   }
 }
@@ -96,6 +99,17 @@ const refuseAboveCeiling = (
   managedPolicy: ServerSettings.ServerSettingsService["Service"]["managedPolicy"],
   thread: OrchestrationV2AppThread,
 ) => {
+  // A prepared or recovered turn can reach policy resolution without a new dispatch.
+  if (thread.pendingRestriction)
+    return Effect.fail(
+      new RuntimePolicyAboveCeilingError({
+        threadId: thread.id,
+        runtimeMode: thread.runtimeMode,
+        maxRuntimeMode: thread.pendingRestriction.mode,
+        organization: managedPolicy?.organization ?? "Execution host",
+        pendingRestriction: true,
+      }),
+    );
   const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
   return managedPolicy !== undefined &&
     maxRuntimeMode !== undefined &&

@@ -279,7 +279,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ),
     );
     const settings = {
-      ...(investigate
+      ...(investigate || operation === "generateProjectSummary"
         ? investigationSettings(
             yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -292,6 +292,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
       ...(fastMode ? { fastMode: true } : {}),
       ...(typeof ultracode === "boolean" ? { ultracode } : {}),
+      ...(operation === "generateProjectSummary" ? { fastMode: false, ultracode: false } : {}),
     };
     const settingsJson = yield* encodeJsonForOperation(
       operation,
@@ -299,16 +300,22 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       "Failed to encode Claude CLI settings.",
     );
     // The user's settings can hold credentials; a file keeps them out of the process list.
-    const settingsArgument = investigate
-      ? yield* fileSystem
-          .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
-          .pipe(
-            Effect.tap((filePath) => fileSystem.writeFileString(filePath, settingsJson)),
-            Effect.mapError((cause) =>
-              normalizeCliError("claude", operation, cause, "Failed to write Claude CLI settings"),
-            ),
-          )
-      : settingsJson;
+    const settingsArgument =
+      investigate || operation === "generateProjectSummary"
+        ? yield* fileSystem
+            .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
+            .pipe(
+              Effect.tap((filePath) => fileSystem.writeFileString(filePath, settingsJson)),
+              Effect.mapError((cause) =>
+                normalizeCliError(
+                  "claude",
+                  operation,
+                  cause,
+                  "Failed to write Claude CLI settings",
+                ),
+              ),
+            )
+        : settingsJson;
 
     // `claude -p` accepts images only as content blocks of a stream-json user message.
     const apiModelId = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);
@@ -343,7 +350,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           jsonSchemaStr,
           "--model",
           apiModelId,
-          ...(cliEffort ? ["--effort", cliEffort] : []),
+          ...(operation === "generateProjectSummary"
+            ? ["--effort", "medium"]
+            : cliEffort
+              ? ["--effort", cliEffort]
+              : []),
           "--settings",
           settingsArgument,
           ...(investigate
@@ -356,7 +367,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 CLAUDE_INVESTIGATION_DENIED,
               ]
             : ["--tools", ""]),
-          ...(investigate ? ["--setting-sources", ""] : []),
+          ...(investigate || operation === "generateProjectSummary"
+            ? ["--setting-sources", ""]
+            : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.

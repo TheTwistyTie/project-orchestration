@@ -1,3 +1,4 @@
+import { localPilot } from "../project/LocalPilot.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -608,3 +609,24 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       }),
   );
 });
+
+it.effect("isolates only the dedicated pilot home and preserves stricter policy", () =>
+  Effect.gen(function* () {
+    assert.isTrue(localPilot("C:/Local/T3-Improvements/pilot-i/state"));
+    assert.isTrue(localPilot("C:\\Local\\T3-Improvements\\pilot-i\\state"));
+    assert.isFalse(localPilot("C:/Local/T3-Improvements/state"));
+    assert.isFalse(localPilot("C:/Local/T3-Improvements/pilot-i/state-copy"));
+    const current = yield* ManagedPolicy.fromDocument("test", {
+      schemaVersion: 1,
+      organization: "Existing",
+      limits: { telemetry: false },
+    });
+    const result = yield* ManagedPolicy.restrictPilot(current);
+    assert.equal(result.summary?.organization, "Existing");
+    assert.equal(result.summary?.limits?.linkedEnvironments, false);
+    assert.equal(result.summary?.limits?.telemetry, false);
+    assert.deepEqual(result.summary?.limits?.clients, ["desktop"]);
+    assert.equal(result.summary?.limits?.connect, false);
+    assert.isUndefined(current.summary?.limits?.clients);
+  }),
+);

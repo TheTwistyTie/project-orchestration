@@ -409,7 +409,7 @@ const layerTest = Layer.mergeAll(
   Layer.provide(layerProjectServiceTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provideMerge(ServerSettings.layerTest()),
@@ -1866,7 +1866,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* Fiber.join(queuedRunStarted);
 
       assert.deepEqual(order, ["idle thread's queued run started", "busy thread's lock released"]);
-    }),
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect("starts a queued run once its predecessor's checkpoint capture gives up", () =>
@@ -1990,7 +1990,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         yield* outbox.fail({ effectId: captureEffectId, workerId, error: "checkpoint not saved" }),
       );
       yield* Fiber.join(queuedRunStarted);
-    }),
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect("starts the Send now message once its predecessor's checkpoint capture settles", () =>
@@ -2131,7 +2131,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         started?.type === "run.updated" ? started.payload.id : undefined,
         selectedRun.id,
       );
-    }),
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   // regression: one coordinator's busy lock held up every other coordinator's question wake
@@ -4232,6 +4232,221 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
 
+  const exerciseThread = (name: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make(name);
+      const projectId = ProjectId.make(name + ":project");
+      const record = JSON.stringify({ agingMinutes: 1, coordinator: { ready: true, threadId } });
+      yield* sql`INSERT INTO project_ownership(logical_id,revision,record) VALUES(${name},1,${record})`;
+      yield* sql`INSERT INTO project_ownership_members VALUES(${projectId},${name})`;
+      const thread = yield* queueTestThread(threadId);
+      const host = yield* Orchestrator.OrchestratorV2;
+      yield* thread.send("active", "user", true);
+      const active = yield* thread.runFor("active");
+
+      return { threadId, thread, host, active };
+    });
+
+  it.effect("drains a project queue with human arrivals between simulated completions", () =>
+    Effect.gen(function* () {
+      const { thread, host, threadId } = yield* exerciseThread("drain");
+      for (const key of ["a", "b", "c", "d"]) yield* thread.send(key, "agent", false);
+      assert.isDefined((yield* thread.runFor("a")).inbox);
+      for (const key of ["active", "a", "human1", "human2", "b", "human3", "c", "d"]) {
+        const run = yield* thread.runFor(key);
+        if (key !== "active") assert.equal(yield* Queue.take(thread.startedRunIds), run.id);
+        else assert.equal(run.status, "starting");
+        if (key === "a") {
+          yield* thread.send("human1", "user", false);
+          yield* thread.send("human2", "user", false);
+        }
+        if (key === "b") yield* thread.send("human3", "user", false);
+        yield* thread.end(key, "completed");
+      }
+      const { runs } = yield* host.getThreadProjection(threadId);
+      assert.equal(runs.length, 8);
+      assert.isTrue(runs.every((run) => run.status === "completed"));
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  const runningProject = (name: string) =>
+    Effect.gen(function* () {
+      const context = yield* exerciseThread(name);
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const spy = vi.spyOn(sessions, "get").mockReturnValue(
+        Effect.succeedSome({
+          providerSession: { capabilities: CodexProviderCapabilities, cwd: process.cwd() },
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const { host, active, threadId } = context;
+      const state = yield* host.getThreadProjection(threadId);
+      const attempt = state.attempts.find((a) => a.id === active.activeAttemptId)!;
+      const root = state.nodes.find((n) => n.id === active.rootNodeId)!;
+      const now = yield* DateTime.now;
+      const turn = ProviderTurnId.make(name + "-accepted");
+      const common = { threadId, runId: active.id, occurredAt: now, nodeId: root.id };
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            ...common,
+            type: "run.updated",
+            id: EventId.make(name + "-run"),
+            payload: { ...active, status: "running", startedAt: now },
+          },
+          {
+            ...common,
+            type: "node.updated",
+            id: EventId.make(name + "-root"),
+            payload: { ...root, status: "running", providerTurnId: turn, startedAt: now },
+          },
+          {
+            ...common,
+            type: "run-attempt.updated",
+            id: EventId.make(name + "-attempt"),
+            payload: { ...attempt, status: "running", providerTurnId: turn, startedAt: now },
+          },
+          {
+            ...common,
+            type: "provider-turn.updated",
+            id: EventId.make(name + "-turn"),
+            payload: {
+              id: turn,
+              providerThreadId: attempt.providerThreadId,
+              nodeId: root.id,
+              runAttemptId: attempt.id,
+              nativeTurnRef: { driver, nativeId: name, strength: "strong" },
+              ordinal: 1,
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+        ],
+      });
+      return context;
+    });
+
+  it.effect("does not replay an accepted attempt when a steering replacement loses the host", () =>
+    Effect.gen(function* () {
+      const { host, threadId, active } = yield* runningProject("replacement");
+      const messageId = MessageId.make("replace-request");
+      yield* host.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("replace"),
+        threadId,
+        messageId,
+        text: "replace",
+        attachments: [],
+        dispatchMode: { type: "restart_active", targetRunId: active.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const before = yield* host.getThreadProjection(threadId);
+      assert.equal(before.runs[0]?.userMessageId, messageId);
+      assert.equal(before.attempts.length, 2);
+      assert.include(
+        before.attempts.find((a) => a.id === active.activeAttemptId),
+        { status: "superseded", providerTurnId: ProviderTurnId.make("replacement-accepted") },
+      );
+      assert.include(
+        before.attempts.find((a) => a.reason === "steering_restart"),
+        { status: "pending", providerTurnId: null },
+      );
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      yield* recovery.reconcile("startup");
+      const after = yield* host.getThreadProjection(threadId);
+      assert.equal(after.runs.length, 1);
+      assert.include(after.runs[0], { status: "cancelled", userMessageId: messageId });
+      assert.include(
+        after.attempts.find((a) => a.reason === "steering_restart"),
+        { status: "cancelled", providerTurnId: null },
+      );
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const replaced = yield* outbox.listByCommandId(CommandId.make("replace"));
+      assert.deepEqual(
+        replaced.filter((e) => e.request.type === "provider-turn.restart").map((e) => e.status),
+        ["cancelled"],
+      );
+      const db = yield* SqlClient.SqlClient;
+      assert.deepEqual(
+        yield* db`SELECT effect_id FROM orchestration_v2_effect_outbox WHERE thread_id=${threadId} AND status IN ('pending','running') AND effect_type IN ('provider-turn.start','provider-runtime.continue','provider-turn.restart')`,
+        [],
+      );
+      assert.include(
+        after.providerTurns.find((t) => t.id === ProviderTurnId.make("replacement-accepted")),
+        { status: "cancelled" },
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each([
+    "pause move promote",
+    "pause promote move",
+    "move pause promote",
+    "move promote pause",
+    "promote pause move",
+    "promote move pause",
+  ] as const)("serializes a project reorder, pause and Send now in order %s", (order) =>
+    Effect.gen(function* () {
+      const { host, threadId, active, thread } = yield* runningProject(
+        "controls-" + order.replaceAll(" ", "-"),
+      );
+      for (const key of ["one", "two", "three"]) yield* thread.send(key, "user", false);
+      const one = yield* thread.runFor("one"),
+        two = yield* thread.runFor("two"),
+        three = yield* thread.runFor("three");
+      const ops = {
+        pause: host.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("pause"),
+          threadId,
+          queueControl: { paused: true, expectedRevision: 0 },
+        }),
+        promote: host.dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote"),
+          threadId,
+          queuedRunId: one.id,
+          targetRunId: active.id,
+        }),
+        move: host.dispatch({
+          type: "queued-run.reorder",
+          commandId: CommandId.make("move"),
+          threadId,
+          runId: three.id,
+          beforeRunId: two.id,
+        }),
+      };
+      const commands = order.split(" ") as Array<keyof typeof ops>;
+      const results = yield* Effect.forEach(commands, (key) => Effect.result(ops[key]), {
+        concurrency: 3,
+      });
+      assert.isTrue(Result.isSuccess(results[commands.indexOf("move")]!));
+      assert.isTrue(Result.isSuccess(results[commands.indexOf("pause")]!));
+      const promote = results[commands.indexOf("promote")]!;
+      const state = yield* host.getThreadProjection(threadId);
+      assert.deepEqual(state.thread.queueControl, { paused: true, revision: 1 });
+      assert.isBelow(
+        (yield* thread.runFor("three")).queuePosition!,
+        (yield* thread.runFor("two")).queuePosition!,
+      );
+      assert.equal(
+        promote._tag,
+        commands.indexOf("pause") < commands.indexOf("promote") ? "Failure" : "Success",
+      );
+      if (promote._tag === "Failure") {
+        assert.include(String(promote.failure.cause), "Resume the agent");
+        assert.equal((yield* thread.runFor("one")).status, "queued");
+      } else {
+        assert.equal(state.runs.filter((r) => r.status === "queued").length, 2);
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        assert.lengthOf(yield* outbox.listUnsettledSteerEffectIds(threadId, one.userMessageId!), 1);
+      }
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -4405,8 +4620,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect.each(["startup"] as const)(
-    "sends a delegated task's prompt again after a %s cut it before the provider accepted it",
+  it.effect.each(["native", "ranked"] as const)(
+    "sends a delegated task's prompt again after a %s startup cut it before the provider accepted it",
     (trigger) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -4470,7 +4685,21 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               threadId,
               runId: run.id,
               occurredAt: startedAt,
-              payload: { ...run, status: "running", startedAt },
+              payload: {
+                ...run,
+                ...(trigger === "ranked"
+                  ? {
+                      inbox: {
+                        priority: 4 as const,
+                        reason: "message" as const,
+                        acceptedAtMs: 0,
+                        intervalMs: 60000,
+                      },
+                    }
+                  : {}),
+                status: "running",
+                startedAt,
+              },
             },
             {
               id: EventId.make(`${threadId}:running:attempt`),
@@ -4507,7 +4736,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             [{ type: "provider-turn.start", runId: run.id }],
           );
         });
-        yield* recovery.reconcile(trigger);
+        yield* recovery.reconcile("startup");
         yield* expectResent;
         // The server stops again before the worker sent the prompt.
         yield* TestClock.adjust("1 second");

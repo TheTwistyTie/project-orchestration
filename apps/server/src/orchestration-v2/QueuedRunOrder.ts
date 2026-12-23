@@ -4,6 +4,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+import { inboxOrder, messagePriority, recipientOrder } from "@t3tools/shared/recipientQueue";
 import * as DateTime from "effect/DateTime";
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
@@ -29,11 +30,34 @@ export function isAutomaticCompletionRun(
 
 export function queuedRunsInDeliveryOrder(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  policy?: { now: number; interval: number } | number,
 ): ReadonlyArray<OrchestrationV2Run> {
   const queued = projection.runs.filter((run) => run.status === "queued");
   if (queued.length < 2) return queued;
 
   const queuedIds = new Set(queued.map((run) => run.userMessageId));
+  if (typeof policy === "number") {
+    const ranked = inboxOrder(queued, policy);
+    if (ranked) return ranked;
+  } else if (policy) {
+    const messages = new Map(
+      projection.messages.filter((m) => queuedIds.has(m.id)).map((m) => [m.id, m]),
+    );
+    return recipientOrder(
+      queued.map((run) => {
+        const priority = messagePriority(messages.get(run.userMessageId));
+        return {
+          run,
+          human: priority === 1,
+          priority,
+          age: policy.now - DateTime.toEpochMillis(run.requestedAt),
+          id: run.ordinal,
+          ...(priority === 1 ? { position: run.queuePosition ?? run.ordinal } : {}),
+        };
+      }),
+      policy.interval,
+    ).map((item) => item.run);
+  }
   const laneByMessageId = new Map<MessageId, (typeof LANES)[number]>();
   for (const message of projection.messages) {
     if (queuedIds.has(message.id)) laneByMessageId.set(message.id, queueLane(message));

@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { graphemeSegmenter } from "../../../utils/graphemePrefix.ts";
 
 import {
@@ -429,7 +430,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           .pipe(Effect.mapError(unavailable));
         const projection = { runs: queued.runs, messages: [...messages.values()] };
         if (input.action === "list") {
-          const runs = queuedRunsInDeliveryOrder(projection);
+          const runs = queuedRunsInDeliveryOrder(projection, yield* Clock.currentTimeMillis);
           const cursor = input.cursor ?? 0;
           const end = cursor + (input.limit ?? 20);
           return {
@@ -456,10 +457,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         switch (input.action) {
           case "edit": {
             const text = yield* required(input.text, "text");
-            const { threads, projection } = yield* readThread(input.threadId);
+            const { threads, projection } = yield* readThread(input.threadId, ["runs"], {
+              runStatuses: ["queued"],
+            });
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
+              expectedQueueEditRevision:
+                projection.runs.find((run) => run.id === runId)?.queueEditRevision ?? 0,
               commandId: yield* newCommandId(),
               threadId: projection.thread.id,
               runId,

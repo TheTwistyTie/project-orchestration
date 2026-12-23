@@ -1,0 +1,135 @@
+import {
+  ProjectOwnership,
+  RuntimeMode,
+  isRuntimeModeAbove,
+  ProjectOwnershipError,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+const isMode = Schema.is(RuntimeMode);
+import * as Semaphore from "effect/Semaphore";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+// Across websocket sessions and MCP, serialize only admission through committed dispatch.
+const gates = new WeakMap<SqlClient.SqlClient, Semaphore.Semaphore>();
+export function admission(sql: SqlClient.SqlClient) {
+  let gate = gates.get(sql);
+  if (!gate) {
+    gate = Semaphore.makeUnsafe(1);
+    gates.set(sql, gate);
+  }
+  return gate.withPermits(1);
+}
+const deny = (message: string) => new ProjectOwnershipError({ message });
+const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(ProjectOwnership));
+export const workload = Effect.fn("project.workload")(function* (
+  sql: SqlClient.SqlClient,
+  state: ProjectOwnership,
+  own?: ThreadId,
+) {
+  const [row] = yield* sql<{
+    busy: number;
+  }>`SELECT count(*) busy FROM orchestration_v2_projection_threads t WHERE ${sql.in("t.project_id", state.members)} AND t.thread_id!=${state.coordinator?.threadId ?? ""} AND t.deleted_at IS NULL AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') AND (r.status!='queued' OR (coalesce(json_extract(t.payload_json,'$.queueControl.paused'),0)=0 AND coalesce(json_extract(r.payload_json,'$.queueHeld'),0)=0)))`;
+  const held =
+    state.plans?.flatMap((p) =>
+      p.assignment && p.status === "created" && p.id !== own ? [p.assignment.command] : [],
+    ) ?? [];
+  const received = held.length
+    ? yield* sql`SELECT command_id,status FROM orchestration_command_receipts WHERE ${sql.in("command_id", held)} AND command_type='message.dispatch'`
+    : [];
+  const reserved = held.length - received.filter((r) => r.status === "accepted").length;
+  if (!row) return yield* deny("Workload unknown.");
+  return {
+    busy: row.busy,
+    rejected: received.filter((r) => r.status === "rejected").length,
+    reserved,
+    unconfirmed:
+      state.plans?.filter(
+        (p) =>
+          p.status === "created" &&
+          p.assignment?.attempted &&
+          !received.some((r) => r.command_id === p.assignment?.command),
+      ).length ?? 0,
+  };
+});
+export const checkCapacity = Effect.fn("project.capacity")(function* (
+  sql: SqlClient.SqlClient,
+  state: ProjectOwnership,
+  own?: ThreadId,
+) {
+  const limit = state.capacity?.limit ?? 4;
+  if (!limit) return yield* deny("New assignments are paused.");
+  const { busy, reserved } = yield* workload(sql, state, own);
+  if (busy + reserved >= limit)
+    return yield* deny("Project workload limit reached. Wait for an active worker to finish.");
+});
+export const projectPolicy = Effect.fn("project.policy")(function* (
+  sql: SqlClient.SqlClient,
+  project: ProjectId,
+) {
+  const [row] = yield* sql<{
+    record: string;
+  }>`SELECT o.record FROM project_ownership o JOIN project_ownership_members m USING(logical_id) WHERE m.project_id=${project}`;
+  return row ? yield* decode(row.record) : undefined;
+});
+
+export function initialMode(state: ProjectOwnership, parent: RuntimeMode): RuntimeMode {
+  const { initial = "approval-required", maximum = "approval-required" } =
+    state.permissionDefaults ?? {};
+  const requested = isRuntimeModeAbove(initial, maximum) ? maximum : initial;
+  return isRuntimeModeAbove(requested, parent) ? parent : requested;
+}
+export const checkAgent = Effect.fn("project.checkAgent")(function* (
+  sql: SqlClient.SqlClient,
+  project: ProjectId,
+  thread: ThreadId,
+  mode?: string,
+  question?: ThreadId,
+) {
+  const state = yield* projectPolicy(sql, project);
+  if (!state) return;
+  const maximum = state.permissionDefaults?.maximum ?? "approval-required";
+  const policy = state.capacity?.agents ?? "off";
+  if (
+    state.pending ||
+    state.owner !== project ||
+    !state.coordinator?.ready ||
+    (!question &&
+      (!isMode(mode) ||
+        isRuntimeModeAbove(mode, maximum) ||
+        state.capacity?.manual ||
+        policy === "off" ||
+        !(
+          thread === state.coordinator.threadId ||
+          (policy === "topics" && state.topics?.rows.some((t) => t.id === thread && t.kind))
+        )))
+  )
+    return yield* deny(
+      "Use an approved project plan or enable supervised delegation for this role.",
+    );
+  const parent = yield* sql<{
+    runtime_mode: string;
+  }>`SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=${thread} AND project_id=${project} AND deleted_at IS NULL AND archived_at IS NULL AND json_extract(payload_json,'$.pendingRestriction') IS NULL AND coalesce(json_extract(payload_json,'$.queueControl.paused'),0)=0 AND coalesce(json_extract(payload_json,'$.handoff.state'),'failed')='failed'`;
+  if (!parent.length) return yield* deny("The supervisor is paused or unavailable.");
+  if (
+    !question &&
+    isMode(mode) &&
+    (!isMode(parent[0]?.runtime_mode) || isRuntimeModeAbove(mode, parent[0].runtime_mode))
+  )
+    return yield* deny("A delegate cannot exceed its supervisor’s permissions.");
+  // A verified parent question to the coordinator does not occupy a worker slot.
+  if (question === state.coordinator.threadId && state.capacity?.limit !== 0) return;
+  yield* checkCapacity(sql, state);
+});
+
+// Unsupervised launches and schedules cannot reserve an authorized project worker.
+export const checkUnmanagedTarget = Effect.fn("project.checkUnmanagedTarget")(function* (
+  sql: SqlClient.SqlClient,
+  project: ProjectId,
+) {
+  const records =
+    yield* sql`SELECT project_id FROM project_ownership_members WHERE project_id=${project} LIMIT 1`;
+  if (records.length) return yield* deny("Registered projects require a supervised assignment.");
+});

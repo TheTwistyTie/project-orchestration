@@ -449,7 +449,18 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     getSettings,
     updateSettings: (patch, guard) =>
       updateTestSettings(
-        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        (currentSettings) =>
+          patch.dashboardDirectory &&
+          patch.dashboardDirectory.revision !==
+            (currentSettings.dashboardDirectory?.revision ?? 0) + 1
+            ? Effect.fail(
+                new ServerSettingsError({
+                  settingsPath: "<memory>",
+                  operation: "normalize",
+                  cause: new Error("Stale dashboard directory"),
+                }),
+              )
+            : Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
         guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
@@ -1545,6 +1556,18 @@ const make = Effect.gen(function* () {
             settingsPath,
             operation: "read-file",
             cause: parseFailure.value,
+          });
+        }
+        if (
+          patch.dashboardDirectory &&
+          patch.dashboardDirectory.revision !== (current.dashboardDirectory?.revision ?? 0) + 1
+        ) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "normalize",
+            cause: new Error(
+              "Project membership changed on another client. Reopen the project and retry.",
+            ),
           });
         }
         if (guard) {

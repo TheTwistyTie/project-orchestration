@@ -408,6 +408,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
  * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
  */
 export const layerCore = Layer.mergeAll(
+  layerEventSink,
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,

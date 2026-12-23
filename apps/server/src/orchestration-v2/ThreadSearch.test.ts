@@ -351,6 +351,16 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       ];
       yield* Effect.forEach(events, projections.apply, { discard: true });
 
+      const withArchive = yield* search.search({
+        query: "NEEDLE",
+        limit: 20,
+        includeArchived: true,
+      });
+      assert.deepEqual(withArchive.matches.map((m) => String(m.messageId)).sort(), [
+        "archived",
+        "assistant-only",
+        "both-user-new",
+      ]);
       const result = yield* search.search({ query: "NEEDLE", limit: 20 });
       assert.deepEqual(
         result.matches

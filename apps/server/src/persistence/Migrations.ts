@@ -501,6 +501,12 @@ const migrationEntries = [
     "PullRequestWatchCandidateIndex",
     () => import("./Migrations/172_PullRequestWatchCandidateIndex.ts"),
   ],
+  [173, "ProjectOwnership", () => import("./Migrations/173_ProjectOwnership.ts")],
+  [174, "UnsettledDeliveryIndex", () => import("./Migrations/174_UnsettledDeliveryIndex.ts")],
+  [175, "ProjectJournal", () => import("./Migrations/175_ProjectJournal.ts")],
+  [176, "ProjectQuestions", () => import("./Migrations/176_ProjectQuestions.ts")],
+  [177, "ProjectDecisionGuard", () => import("./Migrations/177_ProjectDecisionGuard.ts")],
+  [178, "ProjectSafety", () => import("./Migrations/178_ProjectSafety.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

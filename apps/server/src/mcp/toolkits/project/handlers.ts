@@ -1,3 +1,5 @@
+import * as SqlClient from "effect/sql/SqlClient";
+import { checkUnmanagedTarget } from "../../../project/ProjectCapacity.ts";
 import {
   CommandId,
   type EnvironmentId,
@@ -411,6 +413,18 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
+      const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+      if (!replaying && Option.isSome(sql))
+        yield* checkUnmanagedTarget(sql.value, projectId).pipe(
+          Effect.tapError((e) => Effect.logDebug("Project launch declined", e._tag)),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Use the project dashboard for registered projects.",
+              }),
+          ),
+        );
       if (launched !== null && replaying && launched.projectId !== projectId)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",

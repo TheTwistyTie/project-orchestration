@@ -19,9 +19,9 @@ export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "
   END COLLATE BINARY <> '${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.replaceAll("'", "''")}'
 `);
 
-const excludedThreadSql = (alias: string) => `
+const excludedThreadSql = (alias: string, archivedOnly = false) => `
   ${alias}.deleted_at IS NOT NULL
-  OR ${alias}.archived_at IS NOT NULL
+  OR ${alias}.archived_at IS ${archivedOnly ? "" : "NOT "}NULL
   OR (
     json_valid(${alias}.payload_json) IS 1
     AND (
@@ -35,10 +35,14 @@ const excludedThreadSql = (alias: string) => `
 `;
 
 /** Threads eligible for thread search (not archived, deleted, delegated, subagent, side chat, workflow step, or departed). */
-export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "threads") =>
+export const searchableThreadCondition = (
+  sql: SqlClient.SqlClient,
+  alias = "threads",
+  archivedOnly = false,
+) =>
   sql.literal(`(
   ${alias}.deleted_at IS NULL
-  AND ${alias}.archived_at IS NULL
+  AND ${alias}.archived_at IS ${archivedOnly ? "NOT " : ""}NULL
   AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.relationshipToParent') END) IS NOT 'subagent'
   AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.sideChat') END) IS NOT 1
   AND NOT (
@@ -56,7 +60,11 @@ export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "thr
  * (subagents, remote delegates, side chats, workflow steps, departed moves, archived, deleted).
  * Migration triggers, backfill, rebuild and scans share this predicate; `row` may be `new`.
  */
-export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "messages") =>
+export const indexedMessageCondition = (
+  sql: SqlClient.SqlClient,
+  row = "messages",
+  archivedOnly = false,
+) =>
   sql`
   ${sql.literal(`
   ${row}.streaming = 0
@@ -71,7 +79,7 @@ export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "message
   AND NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_threads AS excluded_threads
     WHERE excluded_threads.thread_id = ${row}.thread_id
-      AND (${excludedThreadSql("excluded_threads")})
+      AND (${excludedThreadSql("excluded_threads", archivedOnly)})
   )
 `)}
   AND ${nonPlaceholderMessageCondition(sql, row)}

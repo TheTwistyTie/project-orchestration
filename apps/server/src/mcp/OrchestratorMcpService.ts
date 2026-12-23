@@ -1,3 +1,18 @@
+import {
+  coordinatorTopics,
+  type TopicInput,
+  type TopicOutput,
+} from "../project/CoordinatorTopics.ts";
+import {
+  admission,
+  checkAgent,
+  checkUnmanagedTarget,
+  initialMode,
+  projectPolicy,
+} from "../project/ProjectCapacity.ts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { prepareQuestion } from "../project/ParentQuestion.ts";
 import { graphemePrefix, graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
@@ -217,6 +232,10 @@ type TerminalTaskStatus = Extract<
 >;
 
 export interface OrchestratorMcpServiceShape {
+  readonly projectTopic: (
+    scope: McpInvocationScope,
+    input: typeof TopicInput.Type,
+  ) => Effect.Effect<typeof TopicOutput.Type, OrchestratorMcpFailure>;
   readonly capabilities: (
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
@@ -1602,6 +1621,36 @@ function threadListRowsWithinBudget(
 }
 
 const make = Effect.gen(function* () {
+  const projectSql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const folders = yield* Effect.serviceOption(ManagedProjectFolders);
+  const guard = Effect.fn("mcp.projectAdmission")(function* (
+    project: ProjectId,
+    thread: ThreadId,
+    mode?: string,
+    question?: ThreadId,
+  ) {
+    if (Option.isSome(folders) && (yield* folders.value.isScratchProject(project)))
+      return yield* failure("invalid_request", "Promote Quick work before delegating.");
+    if (Option.isSome(projectSql))
+      yield* checkAgent(projectSql.value, project, thread, mode, question).pipe(
+        Effect.mapError(() =>
+          failure(
+            "invalid_request",
+            "Review project delegation permissions, worker limits and the supervisor’s access. Remote assignments are unavailable for registered projects.",
+          ),
+        ),
+      );
+  });
+  const unmanaged = Effect.fn("mcp.unmanaged")(function* (project: ProjectId) {
+    if (Option.isSome(folders) && (yield* folders.value.isScratchProject(project)))
+      return yield* failure("invalid_request", "Promote Quick work before scheduling.");
+    if (Option.isSome(projectSql))
+      yield* checkUnmanagedTarget(projectSql.value, project).pipe(
+        Effect.mapError(() =>
+          failure("invalid_request", "Use the project dashboard for supervised work."),
+        ),
+      );
+  });
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
@@ -2774,9 +2823,29 @@ const make = Effect.gen(function* () {
   });
 
   return OrchestratorMcpService.of({
+    projectTopic: Effect.fn("OrchestratorMcpService.projectTopic")(function* (scope, input) {
+      const { parent } = yield* loadThreadCaller(scope, "t3_project_topic");
+      yield* assertLiveCaller(scope, parent);
+      if (
+        scope.client ||
+        Option.isNone(projectSql) ||
+        parent.thread.deletedAt ||
+        parent.thread.pendingRestriction
+      )
+        return yield* failure("invalid_request", "A live local project coordinator is required.");
+      return yield* coordinatorTopics(
+        projectSql.value,
+        scope.environmentId,
+        parent.thread.projectId,
+        parent.thread.id,
+        input,
+        (command) => threadManagement.dispatch(command),
+      ).pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+    }),
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
+      yield* unmanaged(projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
       const bindToCurrentThread =
@@ -2881,6 +2950,7 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        yield* unmanaged(existing.projectId);
         if (
           input.bindToCurrentThread === true &&
           (parent === undefined || parent.thread.projectId !== existing.projectId)
@@ -3343,7 +3413,8 @@ const make = Effect.gen(function* () {
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
-        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        yield* guard(parent.thread.projectId, parent.thread.id);
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3393,8 +3464,17 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      const inherited = input.runtimeMode === undefined || input.runtimeMode === "inherit";
+      const policy =
+        inherited && Option.isSome(projectSql) && !isRetryOfAcceptedDelegation
+          ? yield* projectPolicy(projectSql.value, parent.thread.projectId).pipe(
+              Effect.mapError(() =>
+                failure("invalid_request", "Cannot verify project permissions."),
+              ),
+            )
+          : undefined;
       const runtimeMode = yield* resolveRuntimeMode(
-        parent.thread.runtimeMode,
+        policy ? initialMode(policy, parent.thread.runtimeMode) : parent.thread.runtimeMode,
         input.runtimeMode,
         target,
       );
@@ -3492,7 +3572,7 @@ const make = Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
-          const result = yield* threadManagement
+          const dispatchTask = threadManagement
             .dispatch({
               type: "delegated_task.request",
               createdBy: "agent",
@@ -3522,6 +3602,14 @@ const make = Effect.gen(function* () {
                     ),
               ),
             );
+          const submit = Effect.gen(function* () {
+            if (!isRetryOfAcceptedDelegation)
+              yield* guard(parent.thread.projectId, parent.thread.id, runtimeMode);
+            return yield* dispatchTask;
+          });
+          const result = yield* Option.isSome(projectSql)
+            ? submit.pipe(admission(projectSql.value))
+            : submit;
           const taskEvent = result.storedEvents.find(
             (stored) =>
               stored.event.type === "subagent.updated" &&
@@ -3783,6 +3871,7 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        yield* guard(parent.thread.projectId, parent.thread.id);
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -4259,24 +4348,86 @@ const make = Effect.gen(function* () {
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
-      yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      yield* assertSendableThread(target.thread, parent?.thread.id);
-
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
-      const result = yield* threadManagement
-        .sendToThread({
-          projectId: target.thread.projectId,
-          commandId: stableCommandId({
+      const questionKey =
+        input.projectQuestion && parent
+          ? yield* launchCommandId("project-question:" + parent.thread.id, key).pipe(
+              Effect.provideService(Digest.Digest, digest),
+            )
+          : null;
+      const messageId = questionKey
+        ? MessageId.make("agent-" + questionKey)
+        : stableOperationMessageId({
             scope,
             requestKey: key,
             operation: "thread-send",
-          }),
+          });
+      const resolveQuestion = Effect.gen(function* () {
+        if (!input.projectQuestion) return null;
+        if (
+          !parent ||
+          scope.client?.linked ||
+          !input.clientRequestId ||
+          !Option.isSome(projectSql) ||
+          input.freshContext ||
+          input.outputSchema ||
+          (input.mode && input.mode !== "queue")
+        )
+          return yield* failure(
+            "invalid_request",
+            "Project questions need a local authenticated agent, a stable request ID and queue mode.",
+          );
+        return yield* prepareQuestion(
+          projectSql.value,
+          scope.environmentId,
+          parent.thread.projectId,
+          parent.thread.id,
+          input.threadId,
+          input.message,
+          messageId,
+        ).pipe(
+          Effect.mapError(() =>
+            failure(
+              "invalid_request",
+              "Check the project supervisor and use a shorter message or request ID.",
+            ),
+          ),
+        );
+      });
+      const question = yield* resolveQuestion;
+      if (question)
+        yield* question.pipe(
+          Effect.mapError(() =>
+            failure(
+              "invalid_request",
+              "Question could not be recorded. Check the request ID and supervisor.",
+            ),
+          ),
+        );
+      yield* Effect.gen(function* () {
+        yield* assertTargetWithinLimits(limits, target.thread, scope.client);
+        yield* assertSendableThread(target.thread, parent?.thread.id);
+      }).pipe(
+        Effect.mapError((e) =>
+          question
+            ? failure(
+                "thread_not_sendable",
+                "Question recorded in the project inbox. Delivery blocked by thread policy or availability.",
+              )
+            : e,
+        ),
+      );
+      const dispatchMessage = threadManagement
+        .sendToThread({
+          projectId: target.thread.projectId,
+          commandId: questionKey
+            ? CommandId.make("ask:" + questionKey)
+            : stableCommandId({
+                scope,
+                requestKey: key,
+                operation: "thread-send",
+              }),
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -4286,7 +4437,7 @@ const make = Effect.gen(function* () {
           messageId,
           text: input.message,
           attachments: [],
-          mode,
+          mode: question ? "queue" : mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
@@ -4305,11 +4456,26 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
+      const guardedSend = Effect.gen(function* () {
+        if (parent && parent.thread.projectId !== target.thread.projectId)
+          yield* unmanaged(parent.thread.projectId);
+        yield* guard(
+          target.thread.projectId,
+          parent?.thread.id ?? ThreadId.make("external"),
+          target.thread.runtimeMode,
+          question ? target.thread.id : undefined,
+        );
+        return yield* dispatchMessage;
+      });
+      const result = yield* Option.isSome(projectSql)
+        ? guardedSend.pipe(admission(projectSql.value))
+        : guardedSend;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
         messageId,
         runId: result.run.id,
+        ...(question ? { questionRecorded: true } : {}),
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,

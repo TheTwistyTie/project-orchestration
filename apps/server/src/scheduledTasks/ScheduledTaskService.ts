@@ -1,3 +1,4 @@
+import { checkUnmanagedTarget } from "../project/ProjectCapacity.ts";
 import {
   CommandId,
   MessageId,
@@ -1559,46 +1560,68 @@ export const layer = Layer.effect(
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+        const checkTarget = (project: ProjectId) =>
+          active.createdBy === "agent"
+            ? Effect.gen(function* () {
+                if (yield* managedFolders.isScratchProject(project))
+                  return yield* taskError("Promote Quick work before running an agent schedule.", {
+                    taskId: active.id,
+                  });
+                yield* checkUnmanagedTarget(sql, project).pipe(
+                  Effect.mapError((cause) =>
+                    taskError("Review this schedule in the registered project.", {
+                      taskId: active.id,
+                      cause,
+                    }),
+                  ),
+                );
+              })
+            : Effect.void;
+        type Delivery = ReturnType<typeof threadManagement.sendToThread>;
         const sendBound = (
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
-            .sendToThread({
-              projectId,
-              commandId,
-              threadId,
-              messageId,
-              scheduledTaskId: active.id,
-              text: prompt,
-              attachments: [],
-              mode: boundMode,
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
-              creationSource: active.creationSource,
-            })
-            .pipe(
-              Effect.catchTags({
-                ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
-                    ? Effect.fail(error)
-                    : threadManagement.getThreadShell(threadId).pipe(
-                        Effect.orElseSucceed(() => null),
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
-                            ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
-                        ),
-                      ),
+        ): Effect.Effect<Effect.Success<Delivery>, Effect.Error<Delivery> | ScheduledTaskError> =>
+          checkTarget(projectId).pipe(
+            Effect.andThen(
+              threadManagement.sendToThread({
+                projectId,
+                commandId,
+                threadId,
+                messageId,
+                scheduledTaskId: active.id,
+                text: prompt,
+                attachments: [],
+                mode: boundMode,
+                ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+                createdBy: active.createdBy,
+                creationSource: active.creationSource,
               }),
-            );
+            ),
+            Effect.catchTags({
+              ThreadManagementThreadNotFoundError: (error) =>
+                retries === 0
+                  ? Effect.fail(error)
+                  : threadManagement.getThreadShell(threadId).pipe(
+                      Effect.orElseSucceed(() => null),
+                      Effect.flatMap((shell) =>
+                        shell === null || shell.projectId === projectId
+                          ? Effect.fail(error)
+                          : sendBound(threadId, shell.projectId, retries - 1),
+                      ),
+                    ),
+            }),
+          );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const dispatch =
           boundThreadId === null
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                checkTarget(active.projectId).pipe(
+                  Effect.andThen(
+                    resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
+                  ),
                   Effect.flatMap((workspaceStrategy) =>
                     threadLaunch.launch({
                       commandId,

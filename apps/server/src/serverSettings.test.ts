@@ -270,6 +270,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("persists dashboard membership on its home and rejects stale clients", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const directory = {
+        version: 1 as const,
+        revision: 1,
+        projects: [{ homeProjectId: ProjectId.make("workspace-a"), members: [] }],
+      };
+      yield* service.updateSettings({ dashboardDirectory: directory });
+      yield* Effect.flip(
+        service.updateSettings({ dashboardDirectory: { ...directory, projects: [] } }),
+      );
+      assert.deepEqual((yield* service.getSettings).dashboardDirectory, directory);
+      const next = yield* service.updateSettings({
+        dashboardDirectory: { ...directory, revision: 2, projects: [] },
+      });
+      assert.deepEqual(next.dashboardDirectory?.projects, []);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("deep merges nested settings updates without dropping siblings", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

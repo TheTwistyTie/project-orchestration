@@ -10314,7 +10314,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         });
       }
 
-      const recoveryThreadIds = yield* projectionStore.getRecoveryThreadIds("runtime");
+      const trace = traceSqlStatements();
+      const recoveryThreadIds = yield* projectionStore
+        .getRecoveryThreadIds("runtime")
+        .pipe(Effect.withTracer(trace.tracer));
+      const plan = yield* queryPlan(
+        trace.statements.find((statement) =>
+          statement.includes("orchestration_v2_projection_runtime_requests"),
+        ),
+      );
+      assert.include(plan.join("\n"), "orchestration_v2_projection_requests_recovery_idx");
+      assert.include(plan.join("\n"), "orchestration_v2_unsettled_delivery_idx");
       assert.include(recoveryThreadIds, runningThreadId);
       assert.include(recoveryThreadIds, orphanedThreadId);
       assert.include(recoveryThreadIds, memberThreadId);

@@ -1809,58 +1809,91 @@ const make = Effect.gen(function* () {
     function* (input) {
       // Under the thread lock no new run can be created between the check and the kill. The
       // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const { providerThreads, providerTurn, target, killed } = yield* threadDispatch.withLock(
-        input.threadId,
-        Effect.gen(function* () {
-          const records = yield* orchestrator.getThreadRecords(
-            input.threadId,
-            ["runs", "providerThreads"],
-            { stopRunIds: [] },
-          );
-          const limit = yield* DispatchModeLimit;
-          const exceeded =
-            limit === undefined ? undefined : exceededDispatchModeLimit(limit, records.thread);
-          if (limit !== undefined && exceeded !== undefined) {
-            if (limit.refused !== undefined) {
-              yield* Ref.set(limit.refused, {
+      const { providerThreads, providerTurn, target, killed, restricting } =
+        yield* threadDispatch.withLock(
+          input.threadId,
+          Effect.gen(function* () {
+            const records = yield* orchestrator.getThreadRecords(
+              input.threadId,
+              ["runs", "providerThreads", "providerSessions"],
+              { stopRunIds: [] },
+            );
+            const limit = yield* DispatchModeLimit;
+            const exceeded =
+              limit === undefined ? undefined : exceededDispatchModeLimit(limit, records.thread);
+            if (limit !== undefined && exceeded !== undefined) {
+              if (limit.refused !== undefined) {
+                yield* Ref.set(limit.refused, {
+                  threadId: input.threadId,
+                  runtimeMode: records.thread.runtimeMode,
+                  interactionMode: records.thread.interactionMode,
+                  mode: exceeded,
+                });
+              }
+              return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
+            }
+            if (records.thread.pendingRestriction) {
+              const bound = records.providerThreads.filter(
+                (pt) =>
+                  pt.appThreadId === input.threadId &&
+                  pt.providerSessionId !== null &&
+                  !records.providerSessions.some(
+                    (s) =>
+                      s.id === pt.providerSessionId &&
+                      s.shutdownConfirmed &&
+                      (s.status === "stopped" || s.status === "error"),
+                  ),
+              );
+              if (
+                !bound.length ||
+                bound.some(
+                  (pt) =>
+                    !records.providerSessions.some(
+                      (session) =>
+                        session.id === pt.providerSessionId &&
+                        !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
+                    ),
+                )
+              ) {
+                return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
+              }
+            }
+            // The run Force stop acts on: the active one, else the latest that started. Queued
+            // follow-ups never ran, so they neither count as targets nor supersede the request.
+            const target =
+              latestActiveRun(records) ??
+              records.runs
+                .filter((run) => run.status !== "queued")
+                .reduce<OrchestrationV2Run | undefined>(
+                  (current, run) =>
+                    current === undefined || run.ordinal > current.ordinal ? run : current,
+                  undefined,
+                );
+            if (input.runId !== undefined && input.runId !== target?.id) {
+              return yield* new OrchestrationV2ForceStopThreadError({
                 threadId: input.threadId,
-                runtimeMode: records.thread.runtimeMode,
-                interactionMode: records.thread.interactionMode,
-                mode: exceeded,
+                reason: "superseded",
               });
             }
-            return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
-          }
-          // The run Force stop acts on: the active one, else the latest that started. Queued
-          // follow-ups never ran, so they neither count as targets nor supersede the request.
-          const target =
-            latestActiveRun(records) ??
-            records.runs
-              .filter((run) => run.status !== "queued")
-              .reduce<OrchestrationV2Run | undefined>(
-                (current, run) =>
-                  current === undefined || run.ordinal > current.ordinal ? run : current,
-                undefined,
-              );
-          if (input.runId !== undefined && input.runId !== target?.id) {
-            return yield* new OrchestrationV2ForceStopThreadError({
-              threadId: input.threadId,
-              reason: "superseded",
-            });
-          }
-          const providerTurn =
-            target === undefined
-              ? undefined
-              : (yield* orchestrator.getThreadRecords(input.threadId, ["providerTurns"], {
-                  providerTurnAttemptId: target.activeAttemptId,
-                })).providerTurns.findLast(
-                  (turn) => !isActiveRun(target) || turn.status === "running",
-                );
-          // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
-          const killed = yield* agentScope.kill(input.threadId);
-          return { providerThreads: records.providerThreads, providerTurn, target, killed };
-        }),
-      );
+            const providerTurn =
+              target === undefined
+                ? undefined
+                : (yield* orchestrator.getThreadRecords(input.threadId, ["providerTurns"], {
+                    providerTurnAttemptId: target.activeAttemptId,
+                  })).providerTurns.findLast(
+                    (turn) => !isActiveRun(target) || turn.status === "running",
+                  );
+            // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
+            const killed = yield* agentScope.kill(input.threadId);
+            return {
+              providerThreads: records.providerThreads,
+              providerTurn,
+              target,
+              killed,
+              restricting: Boolean(records.thread.pendingRestriction),
+            };
+          }),
+        );
       const sessionIds = new Set(
         providerThreads.flatMap((providerThread) =>
           providerThread.appThreadId === input.threadId && providerThread.providerSessionId !== null
@@ -1870,31 +1903,34 @@ const make = Effect.gen(function* () {
       );
       // A run that already ended may still hold background work; settling it is a no-op otherwise.
       const run = target;
-      if (run !== undefined) {
-        const active = isActiveRun(run);
-        const commandId = CommandId.make(
-          `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
-        );
-        yield* providerTurn === undefined && !active
-          ? Effect.void
-          : providerTurn === undefined
-            ? orchestrator.dispatch({
-                type: "run.interrupt",
-                commandId,
-                threadId: input.threadId,
-                runId: run.id,
-                reason: FORCE_STOP_REASON,
-                allowAlreadySettled: true,
-              })
-            : orchestrator.dispatch({
-                type: "thread.background-work.settle",
-                commandId,
-                threadId: input.threadId,
-                providerThreadId: providerTurn.providerThreadId,
-                providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
-              });
-      }
+      const settleTarget = Effect.gen(function* () {
+        if (run !== undefined) {
+          const active = isActiveRun(run);
+          const commandId = CommandId.make(
+            `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
+          );
+          yield* providerTurn === undefined && !active
+            ? Effect.void
+            : providerTurn === undefined
+              ? orchestrator.dispatch({
+                  type: "run.interrupt",
+                  commandId,
+                  threadId: input.threadId,
+                  runId: run.id,
+                  reason: FORCE_STOP_REASON,
+                  allowAlreadySettled: true,
+                })
+              : orchestrator.dispatch({
+                  type: "thread.background-work.settle",
+                  commandId,
+                  threadId: input.threadId,
+                  providerThreadId: providerTurn.providerThreadId,
+                  providerTurnId: providerTurn.id,
+                  reason: FORCE_STOP_REASON,
+                });
+        }
+      });
+      if (!restricting) yield* settleTarget;
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],
       );
@@ -1952,7 +1988,7 @@ const make = Effect.gen(function* () {
         for (const threadId of others) sharedWith.add(threadId);
         if (others.length > 0) {
           shared = true;
-          yield* detach(providerSessionId);
+          if (!restricting) yield* detach(providerSessionId);
           continue;
         }
         // The session manager re-checks atomically with turn starts and keeps a session a
@@ -1980,8 +2016,17 @@ const make = Effect.gen(function* () {
           releasing = true;
         } else if (!released.value && !(yield* laterRunActive(release.providerSessionId))) {
           shared = true;
-          yield* detach(release.providerSessionId);
+          if (!restricting) yield* detach(release.providerSessionId);
         }
+      }
+      if (restricting && !shared) {
+        // A release can outlive the RPC. Do not settle based on an acknowledged kill.
+        const finish = Effect.gen(function* () {
+          for (const release of releases) if (!(yield* Fiber.join(release.fiber))) return;
+          yield* settleTarget;
+        });
+        if (releasing) yield* finish.pipe(Effect.forkIn(layerScope));
+        else yield* finish;
       }
       return {
         outcome: killed ? "killed" : shared ? "shared" : releasing ? "releasing" : "released",

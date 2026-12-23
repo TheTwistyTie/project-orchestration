@@ -1,3 +1,5 @@
+import * as SqlClient from "effect/sql/SqlClient";
+import { makeProjectOwnership } from "../project/ProjectOwnership.ts";
 import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -145,7 +147,7 @@ const client = McpSchema.McpServerClient.of({
 });
 
 describe("orchestrator MCP toolkit", () => {
-  it.live("reports long child results", () =>
+  const exercise = (scenario: "topics" | "delegation") =>
     Effect.gen(function* () {
       const result = longFollowupResult;
       const cwd = yield* checkpointWorkspace("delegated-task-status");
@@ -303,6 +305,83 @@ describe("orchestrator MCP toolkit", () => {
               Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
               Effect.provideService(McpSchema.McpServerClient, client),
             );
+
+        if (scenario === "topics") {
+          const sql = yield* SqlClient.SqlClient;
+          const registry = invocation.environmentId;
+          const call = (args: Record<string, unknown>) => invoke("t3_project_topic", args);
+          const draft = {
+            action: "propose",
+            kind: "persistent",
+            title: "Rendering",
+            priority: 2,
+            objective: "Coordinate the renderer",
+          };
+          const record = {
+            version: 1,
+            logicalId: "topic-test",
+            registry,
+            revision: 1,
+            owner: projectId,
+            home: projectId,
+            members: [projectId],
+            pending: null,
+            coordinator: {
+              threadId: parentThreadId,
+              projectId,
+              ready: true,
+              runtimeMode: "approval-required",
+              modelSelection: codexSelection,
+              automaticSummary: false,
+            },
+          };
+          yield* sql`INSERT INTO project_ownership VALUES ('topic-test',1,${JSON.stringify(record)})`;
+          yield* sql`INSERT INTO project_ownership_members VALUES (${projectId},'topic-test')`;
+          yield* sql`INSERT OR IGNORE INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES(${projectId},'project',${cwd},'[]','now','now')`;
+          yield* sql`UPDATE project_ownership SET record=json_set(record,'$.coordinator.threadId','another-thread')`;
+          expect((yield* call(draft)).isError).toBe(true);
+          yield* sql`UPDATE project_ownership SET record=${JSON.stringify(record)}`;
+          const proposed = yield* call(draft);
+          expect(proposed.structuredContent).toMatchObject({
+            plans: [{ kind: "persistent", status: "proposed" }],
+          });
+          const service = makeProjectOwnership(sql, registry, Effect.succeed({}));
+          const state = (yield* service.read(projectId))!;
+          const id = state.plans![0]!.id;
+          expect((yield* call(draft)).structuredContent).toEqual(
+            expect.objectContaining({ plans: [expect.objectContaining({ id })] }),
+          );
+          expect((yield* call({ action: "create", id })).isError).toBe(true);
+          expect((yield* service.read(projectId))?.topics).toBeUndefined();
+          yield* service.plan(
+            {
+              registry,
+              projectId,
+              logicalId: state.logicalId,
+              revision: state.revision,
+              operation: { type: "approve", id },
+            },
+            () => Effect.die("approval dispatched"),
+            undefined,
+            { actor: "user", device: "desktop" },
+          );
+          const create = { action: "create", id };
+          const attempts = yield* Effect.all([call(create), call(create)], { concurrency: 2 });
+          expect(attempts.some((a) => !a.isError)).toBe(true);
+          expect((yield* call(create)).structuredContent).toMatchObject({
+            plans: [{ id, status: "created" }],
+          });
+          expect((yield* call(create)).structuredContent).toMatchObject({
+            plans: [{ id, status: "created" }],
+          });
+          expect((yield* service.read(projectId))?.topics?.rows).toMatchObject([
+            { id, kind: "persistent" },
+          ]);
+          const projection = yield* orchestrator.getThreadProjection(id);
+          expect(projection.thread.runtimeMode).toBe("approval-required");
+          expect(projection.runs).toHaveLength(0);
+          return;
+        }
 
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
@@ -758,6 +837,7 @@ describe("orchestrator MCP toolkit", () => {
             .map(({ threadId }) => threadId),
         ).toEqual([delegated.childThreadId]);
       }).pipe(Effect.provide(layerTest));
-    }),
-  );
+    });
+  it.live("reports long child results", () => exercise("delegation"));
+  it.live("creates approved persistent topics", () => exercise("topics"));
 });

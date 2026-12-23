@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Windows directory junctions need no symlink privilege.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -565,7 +567,9 @@ describe("assertCheckoutIdle", () => {
         const workspaceRoot = path.join(root, "app");
         yield* fs.makeDirectory(workspaceRoot);
         yield* fs.makeDirectory(path.join(repo, ".git"), { recursive: true });
-        yield* fs.symlink(repo, alias);
+        if (path.sep === "\\")
+          yield* Effect.promise(() => NodeFSP.symlink(repo, alias, "junction"));
+        else yield* fs.symlink(repo, alias);
         const trackedFolders = [{ path: spelling === "direct" ? repo : alias, name: "api" }];
         const refusal = yield* assertCheckoutIdle("GitWorkflowService.switchRef", repo).pipe(
           Effect.match({ onFailure: (error) => error.detail, onSuccess: () => "allowed" }),

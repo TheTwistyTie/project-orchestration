@@ -594,7 +594,11 @@ export const Thread = {
       }),
   }),
 
-  setRuntimeMode: (threadId: ThreadId, runtimeMode: RuntimeMode): CommandBuilder => ({
+  setRuntimeMode: (
+    threadId: ThreadId,
+    runtimeMode: RuntimeMode,
+    expectedRuntimeMode?: RuntimeMode,
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `setRuntimeMode (${runtimeMode})`,
     threadId,
@@ -602,6 +606,7 @@ export const Thread = {
       Effect.succeed({
         type: "thread.runtime-mode.set",
         commandId: ctx.nextCommandId("set-runtime-mode"),
+        ...(expectedRuntimeMode ? { expectedRuntimeMode } : {}),
         threadId: tid,
         runtimeMode,
       }),
@@ -795,6 +800,7 @@ export const Thread = {
       readonly worktreePath?: string | null;
       readonly expectedWorktreePath?: string | null;
       readonly expectedEmpty?: boolean;
+      readonly queueControl?: { readonly paused: boolean; readonly expectedRevision: number };
       readonly continuation?: { readonly text: string } | "resume";
     },
   ): CommandBuilder => ({

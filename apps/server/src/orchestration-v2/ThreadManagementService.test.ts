@@ -551,6 +551,31 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
     const error = yield* Effect.flip(threads.forceStopThread({ threadId, runId: run1.id }));
     expect(error.reason).toBe("superseded");
     expect(killed).toBe(false);
+    const latest = yield* orchestrator.getThreadProjection(threadId);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("force-stop:unverified"),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...latest.thread,
+            pendingRestriction: {
+              id: CommandId.make("unknown-session"),
+              source: "explicit",
+              previous: "full-access",
+              mode: "approval-required",
+              actor: "user",
+              device: "local",
+              at: DateTime.formatIso(now),
+            },
+          },
+        },
+      ],
+    });
+    yield* Effect.flip(threads.forceStopThread({ threadId, runId: latest.runs.at(-1)!.id }));
+    expect(killed).toBe(false);
   }).pipe(Effect.provide(layer));
 });
 

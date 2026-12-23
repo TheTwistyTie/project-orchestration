@@ -1,3 +1,4 @@
+import { localPilot } from "../project/LocalPilot.ts";
 /**
  * ManagedPolicy - the administrator's machine-wide policy file, read once at startup. A file this
  * build cannot fully enforce stops the server instead of leaving it looking managed.
@@ -193,6 +194,33 @@ export const load = Effect.fn("ManagedPolicy.load")(function* (path: string) {
   return yield* fromDocument(path, yield* readManagedPolicyFile(path));
 });
 
+export const restrictPilot = Effect.fn("ManagedPolicy.restrictPilot")(function* (
+  policy: ManagedPolicy["Service"],
+  pairing = false,
+) {
+  const limits = policy.document?.limits;
+  if (limits?.clients && !limits.clients.includes("desktop"))
+    return yield* new ManagedPolicyFileError({
+      path: policy.path,
+      reason: "This policy does not allow the desktop pilot.",
+    });
+  return yield* fromDocument(policy.path, {
+    schemaVersion: 1,
+    organization: "Local development pilot",
+    ...policy.document,
+    limits: {
+      ...limits,
+      clients:
+        pairing && (!limits?.clients || limits.clients.includes("remote"))
+          ? ["desktop", "remote"]
+          : ["desktop"],
+      linkedEnvironments: false,
+      connect: false,
+      webhookTasks: false,
+      previewTunnel: false,
+    },
+  });
+});
 const make = Effect.gen(function* () {
   // Source builds may read a policy from elsewhere so it can be tried without root. Release
   // builds never do: any override a user can set is a way around the policy.
@@ -203,7 +231,7 @@ const make = Effect.gen(function* () {
         )
       : Option.none<string>();
   const platform = yield* HostProcess.Platform;
-  const policy = yield* Option.match(devPath, {
+  const original = yield* Option.match(devPath, {
     onSome: load,
     onNone: () =>
       readManagedPolicy(platform, [
@@ -215,6 +243,19 @@ const make = Effect.gen(function* () {
         ),
       ),
   });
+  const home = yield* Config.String("T3CODE_HOME").pipe(Config.withDefault(""), Effect.orDie);
+  const pilot = yield* Config.String("T3CODE_LOCAL_PILOT").pipe(
+    Config.withDefault(""),
+    Effect.orDie,
+  );
+  const pairing = yield* Config.String("T3CODE_PILOT_PAIRING").pipe(
+    Config.withDefault("0"),
+    Effect.orDie,
+  );
+  const policy =
+    localPilot(home) || pilot === "1"
+      ? yield* restrictPilot(original, pilot === "1" && localPilot(home) && pairing === "1")
+      : original;
   const path = policy.path;
   if (policy.summary !== undefined) {
     yield* Effect.logInfo("Managed policy applies.", {

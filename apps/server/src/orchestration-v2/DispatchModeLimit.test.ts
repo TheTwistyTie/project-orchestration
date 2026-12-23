@@ -10,9 +10,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { PermissionActor } from "./CommandPolicy.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -62,6 +64,70 @@ const createThread = (threadId: ThreadId) =>
   });
 
 it.layer(layerTest)("DispatchModeLimit", (it) => {
+  it.effect("changes a permanent coordinator's mode without allowing it to be archived", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("project-coordinator:mode-check");
+      yield* createThread(threadId);
+      yield* sql`INSERT INTO project_ownership(logical_id,revision,record) VALUES ('mode-check',1,${JSON.stringify({ coordinator: { threadId } })})`;
+      assert.isTrue(yield* projections.isProjectCoordinator(threadId));
+      for (const runtimeMode of [
+        "auto-accept-edits",
+        "auto",
+        "full-access",
+        "approval-required",
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("change-" + runtimeMode),
+          expectedPermissionRevision:
+            (yield* projections.getThread(threadId)).permissionRevision ?? 0,
+          expectedRuntimeMode: (yield* projections.getThread(threadId)).runtimeMode,
+          threadId,
+          runtimeMode,
+        });
+        assert.equal((yield* projections.getThreadShell(threadId))?.runtimeMode, runtimeMode);
+      }
+      const changes = (yield* projections.getThread(threadId)).permissionHistory;
+      assert.equal(changes?.length, 4);
+      assert.equal(changes?.at(-1)?.previous, "full-access");
+      const change = {
+        type: "thread.runtime-mode.set" as const,
+        threadId,
+        expectedRuntimeMode: "approval-required" as const,
+        runtimeMode: "auto" as const,
+      };
+      yield* orchestrator
+        .dispatch({
+          ...change,
+          expectedPermissionRevision: 4,
+          commandId: CommandId.make("user-pick"),
+        })
+        .pipe(Effect.provideService(PermissionActor, { actor: "owner", device: "desktop" }));
+      const latest = (yield* projections.getThread(threadId)).permissionHistory?.at(-1);
+      assert.equal(latest?.source, "explicit");
+      assert.equal(latest?.device, "desktop");
+      yield* Effect.flip(
+        orchestrator.dispatch({
+          ...change,
+          commandId: CommandId.make("stale-pick"),
+          runtimeMode: "full-access",
+        }),
+      );
+      assert.equal((yield* projections.getThread(threadId)).runtimeMode, "auto");
+      const refused = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("archive-protected"),
+          threadId,
+        }),
+      );
+      assert.equal(refused._tag, "OrchestratorCommandRejectedError");
+    }),
+  );
+
   it.effect("refuses a limited command on a thread its user raised, and records nothing", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -71,6 +137,8 @@ it.layer(layerTest)("DispatchModeLimit", (it) => {
       yield* orchestrator.dispatch({
         type: "thread.runtime-mode.set",
         commandId: CommandId.make("raise"),
+        expectedPermissionRevision: 0,
+        expectedRuntimeMode: "approval-required",
         threadId,
         runtimeMode: "full-access",
       });
@@ -109,6 +177,8 @@ it.layer(layerTest)("DispatchModeLimit", (it) => {
       yield* orchestrator.dispatch({
         type: "thread.runtime-mode.set",
         commandId: CommandId.make("raise-source"),
+        expectedPermissionRevision: 0,
+        expectedRuntimeMode: "approval-required",
         threadId: sourceThreadId,
         runtimeMode: "full-access",
       });
@@ -227,6 +297,8 @@ it.layer(layerWithCeiling)("runtime mode ceiling", (it) => {
         .dispatch({
           type: "thread.runtime-mode.set",
           commandId: CommandId.make("raise:ceiling-user"),
+          expectedPermissionRevision: 0,
+          expectedRuntimeMode: "approval-required",
           threadId,
           runtimeMode: "auto",
         })
@@ -235,6 +307,8 @@ it.layer(layerWithCeiling)("runtime mode ceiling", (it) => {
       yield* orchestrator.dispatch({
         type: "thread.runtime-mode.set",
         commandId: CommandId.make("raise-to-ceiling:ceiling-user"),
+        expectedPermissionRevision: 0,
+        expectedRuntimeMode: "approval-required",
         threadId,
         runtimeMode: "auto-accept-edits",
       });
@@ -253,6 +327,8 @@ it.layer(layerWithCeiling)("runtime mode ceiling", (it) => {
         .dispatch({
           type: "thread.runtime-mode.set",
           commandId: CommandId.make("raise:ceiling-mcp"),
+          expectedPermissionRevision: 0,
+          expectedRuntimeMode: "approval-required",
           threadId,
           runtimeMode: "full-access",
         })

@@ -128,6 +128,7 @@ it.effect("redeems a guest link once and sends each guest message once, with its
     assert.equal((yield* projections.getThreadShell(threadId))?.pendingGuestMessageCount, 1);
 
     yield* sendGuestMessage(orchestrator, "send-1");
+    assert.isTrue((yield* sendGuestMessage(orchestrator, "send-1")).replayed);
     const projection = yield* projections.getThreadProjection(threadId);
     assert.deepEqual(
       projection.thread.guestShare?.messages.map((message) => message.status),

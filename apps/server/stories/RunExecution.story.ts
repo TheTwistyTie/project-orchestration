@@ -1,3 +1,4 @@
+import { ProviderAdapterRuntimeRequestResponseError } from "@t3tools/provider-core/server/ProviderAdapter";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
@@ -366,6 +367,33 @@ describe("Spec: Run Execution", () => {
 describe("Spec: Turn Lifecycle & Runtime Requests", () => {
   const story = Story.make({ name: "turn-lifecycle" });
 
+  it.effect("does not redeliver a grant when provider acknowledgement is lost", () => {
+    const t = Thread.ref("uncertain-grant");
+    return story(
+      Story.runningTurn(t, "approval"),
+      Story.emit(Provider.approvalRequest(t, { id: "lost-grant" })),
+      Story.when(Thread.respond(t, "lost-grant", { decision: "accept" })),
+      Story.call(Provider.respondToRuntimeRequest, { threadId: t, decision: "accept" }),
+      Story.fail(
+        Provider.respondToRuntimeRequest,
+        (call) =>
+          new ProviderAdapterRuntimeRequestResponseError({
+            driver: call.driver,
+            requestId: call.requestId,
+            cause: "response lost",
+          }),
+      ),
+      Story.advance("1 second"),
+      Story.advance("1 second"),
+      Story.advance("1 second"),
+      Story.advance("1 second"),
+      Story.projection(t, (p) => {
+        assert.equal(p.runtimeRequests[0]?.decision, "accept");
+        assert.equal(p.runtimeRequests[0]?.deliveryStatus, "unconfirmed");
+      }),
+    );
+  });
+
   it.effect("completes a turn with an approval request round-trip", () => {
     const t1 = Thread.ref("approval-round-trip");
     return story(
@@ -389,6 +417,7 @@ describe("Spec: Turn Lifecycle & Runtime Requests", () => {
       Story.runs(t1, ["completed"]),
       Story.projection(t1, (p) => {
         assert.equal(p.runtimeRequests[0]?.status, "resolved");
+        assert.equal(p.runtimeRequests[0]?.deliveryStatus, "delivered");
         assert.equal(p.messages.find((m) => m.role === "assistant")?.text, "All tests passed.");
       }),
     );

@@ -1097,3 +1097,32 @@ it.effect("imports under a policy ceiling in the project's default, kept under t
     );
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
+
+it.effect("keeps an unanswered imported prompt open on fresh import and a later continuation", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "ab2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "claudeAgent",
+    );
+    first.thread.messages.pop();
+    const complete = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "bc2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "claudeAgent",
+    );
+    yield* (yield* makeImporter([first, complete])).run;
+    const state = (x: typeof first) => projections.getThreadRecords(importId(x), []);
+    expect((yield* state(first)).thread.settledOverride).toBeNull();
+    const pending = yield* projections.getThreadShell(importId(first));
+    expect(pending?.historyOrigin).toBe("v1_import");
+    expect(pending?.latestUserMessageAt).toBeTruthy();
+    expect((yield* state(complete)).thread.settledOverride).toBe("settled");
+    complete.source.size = 200;
+    complete.source.mtimeMs = 4;
+    complete.thread.messages.push({ role: "user", text: "one more", createdAt: timestamp });
+    yield* (yield* makeImporter([complete])).run;
+    expect((yield* state(complete)).thread.settledOverride).toBeNull();
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);

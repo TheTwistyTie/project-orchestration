@@ -1208,7 +1208,8 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
     const fileSystem = yield* FileSystem.FileSystem;
     const directory = yield* fileSystem.makeTempDirectoryScoped();
     const shot = `${directory}/my shot.png`;
-    const fileUrl = `${directory}/file-url.png`;
+    // File URLs use forward slashes, including on Windows drive paths.
+    const fileUrl = `${directory.replaceAll("\\", "/")}/file-url.png`;
     const page = `${directory}/page.png`;
     const fromUser = `${directory}/from-user.png`;
     const unnamed = `${directory}/unnamed.png`;
@@ -1265,7 +1266,7 @@ it.effect("serves an image on the host only when an agent reply the guest sees s
       events: [
         item("item:agent-images", 1, {
           type: "assistant_message",
-          text: `Done: ![Shot](<${shot}>) ![Other](file://${encodeURI(fileUrl)}) ![Page](${page})`,
+          text: `Done: ![Shot](<${shot}>) ![Other](file://${fileUrl.startsWith("/") ? "" : "/"}${encodeURI(fileUrl)}) ![Page](${page})`,
         }),
         // A guest's sent message is a user message; it must not open files on the host.
         item("item:guest-image", 2, { type: "user_message", text: `![Mine](${fromUser})` }),

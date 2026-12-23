@@ -108,6 +108,10 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const {
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
+        queueControl: _queueControl,
+        pendingRestriction: _pendingRestriction,
+        permissionRevision: _permissionRevision,
+        permissionHistory: _permissionHistory,
         handoff: _handoff,
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind is not the fork's to wait on.

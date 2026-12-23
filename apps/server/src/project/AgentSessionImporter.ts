@@ -338,6 +338,18 @@ const make = Effect.gen(function* () {
                       ]
                     : []),
                   ...changed,
+                  ...(thread.messages.at(-1)?.role === "user" &&
+                  lockedThread.settledOverride === "settled"
+                    ? [
+                        {
+                          type: "thread.metadata-updated" as const,
+                          threadId,
+                          providerInstanceId: lockedThread.providerInstanceId,
+                          occurredAt: yield* DateTime.now,
+                          payload: { ...lockedThread, settledOverride: null, settledAt: null },
+                        },
+                      ]
+                    : []),
                 ];
                 // Import event ids name a message slot, and a slot's later revisions need their own.
                 yield* eventSink.write({
@@ -366,6 +378,7 @@ const make = Effect.gen(function* () {
           });
           const createdAt = dateTime(thread.createdAt);
           const updatedAt = dateTime(thread.updatedAt);
+          const unresolved = thread.messages.at(-1)?.role === "user";
           const appThread: OrchestrationV2AppThread = {
             createdBy: "system",
             creationSource: "server",
@@ -391,8 +404,8 @@ const make = Effect.gen(function* () {
             createdAt,
             updatedAt,
             archivedAt: null,
-            settledOverride: "settled",
-            settledAt: updatedAt,
+            settledOverride: unresolved ? null : "settled",
+            settledAt: unresolved ? null : updatedAt,
             unsettledAt: null,
             snoozedUntil: null,
             snoozedAt: null,

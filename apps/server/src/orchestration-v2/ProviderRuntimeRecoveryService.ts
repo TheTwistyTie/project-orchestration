@@ -1,6 +1,8 @@
+import { isHumanPrompt } from "@t3tools/shared/projectConversation";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  TurnItemId,
   isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
@@ -444,8 +446,31 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
+      // Interrupted human project prompts require review even when legacy automatic
+      // recovery could recreate an unclaimed start. Never retry provider drains.
+      const reviewIds = new Set(
+        unstartedRuns
+          .filter(
+            (run) =>
+              run.inbox &&
+              run.usageLimitContinuationOfRunId === undefined &&
+              !bufferedMessageIds.has(run.userMessageId) &&
+              queuedMessages.some(
+                (m) =>
+                  m.id === run.userMessageId &&
+                  isHumanPrompt(m) &&
+                  !m.notification &&
+                  !m.delegatedCompletion,
+              ),
+          )
+          .map((run) => run.userMessageId),
+      );
+      for (const run of unstartedRuns)
+        if (run.inbox && run.usageLimitContinuationOfRunId !== undefined)
+          retryableMessageIds.delete(run.userMessageId);
       const resendCandidates = continueAfterRestart
         ? unstartedRuns.filter((run) => {
+            if (reviewIds.has(run.userMessageId)) return false;
             if (retryableMessageIds.has(run.userMessageId)) {
               // Only the first send, before even a speculative start that recovery rewound.
               return (
@@ -608,7 +633,10 @@ export const make = Effect.gen(function* () {
       runs = runs.filter((run) => !keptRuns.some((kept) => kept.id === run.id));
       const heldRuns = [
         ...retryableRuns,
-        ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
+        ...queuedRunsInDeliveryOrder(
+          { runs: queuedRuns, messages: queuedMessages },
+          DateTime.toEpochMillis(now),
+        ),
       ];
       for (const [index, run] of heldRuns.entries()) {
         if (bufferedMessageIds.has(run.userMessageId)) {
@@ -697,6 +725,57 @@ export const make = Effect.gen(function* () {
           nodeId: question.nodeId,
           occurredAt: now,
           payload: { ...question, responseCapability: { type: "message" } },
+        });
+      }
+      for (const request of projection.runtimeRequests) {
+        if (
+          request.status !== "resolved" ||
+          (request.deliveryStatus !== "pending" && request.deliveryStatus !== "sending")
+        )
+          continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "runtime-request.updated",
+          threadId: projection.thread.id,
+          nodeId: request.nodeId,
+          occurredAt: now,
+          payload: { ...request, deliveryStatus: "unconfirmed" },
+        });
+        // Record the uncertainty on the timeline too. The decision may predate
+        // the currently loaded turn window or belong to an already closed run.
+        const node = projection.nodes.find((n) => n.id === request.nodeId);
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          ...(node?.runId ? { runId: node.runId } : {}),
+          ...(node ? { nodeId: node.id } : {}),
+          providerInstanceId: projection.thread.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`turn-item:runtime-request-delivery-failure:${request.id}`),
+            type: "error",
+            status: "failed",
+            threadId: projection.thread.id,
+            runId: node?.runId ?? null,
+            nodeId: node?.id ?? null,
+            providerThreadId: node?.providerThreadId ?? null,
+            providerTurnId: node?.providerTurnId ?? null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            title: "Answer delivery not confirmed",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "transport_error",
+              message:
+                "The server stopped before confirming that your answer reached the agent. Check the thread before answering again.",
+              code: null,
+              retryable: null,
+            },
+          },
         });
       }
       for (const request of requests) {

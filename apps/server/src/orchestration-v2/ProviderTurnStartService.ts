@@ -1,3 +1,4 @@
+import { isCoordinatorCandidate } from "../project/CoordinatorContext.ts";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import {
   classifyCodexManagedError,
@@ -1989,7 +1990,31 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      const brief =
+        isCoordinatorCandidate(projection.thread.id) &&
+        !projection.thread.guestShare &&
+        !goalCommand &&
+        !isProviderCommand(providerMessage) &&
+        !compactionMessageIds().has(run.userMessageId) &&
+        (!manualResume || unsentResumeMessage !== undefined) &&
+        eligibleReply(providerMessage) &&
+        !providerMessage.senderThreadId &&
+        !providerMessage.linkedSender
+          ? yield* projectionStore
+              .coordinatorContext(
+                projection.thread.projectId,
+                projection.thread.id,
+                projection.thread.runtimeMode,
+                { branch: projection.thread.branch, worktreePath: projection.thread.worktreePath },
+              )
+              .pipe(
+                Effect.catch(() =>
+                  Effect.logWarning("Project context unavailable").pipe(Effect.as("")),
+                ),
+              )
+          : "";
       const turnContext = [
+        brief,
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

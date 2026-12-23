@@ -84,6 +84,7 @@ export class ThreadSearchError extends Schema.TaggedError<ThreadSearchError>()(
 // Token lists bind as JSON arrays, so any number of them is one parameter.
 const TokenList = Schema.fromJsonString(Schema.Array(Schema.String));
 const SearchRequest = Schema.Struct({
+  archivedOnly: Schema.optionalKey(Schema.Boolean),
   /** The trigram index's FTS5 query, or null when it cannot serve the query. */
   match: Schema.NullOr(Schema.String),
   /** The CJK pair index's FTS5 query, or null. With both null, search scans messages instead. */
@@ -441,6 +442,7 @@ export const messageHitsQuery = (
     hitLimit,
     projectIds,
     excludedThreadIds,
+    archivedOnly = false,
   }: typeof SearchRequest.Encoded,
 ) => {
   const index = sql.literal(
@@ -470,7 +472,7 @@ export const messageHitsQuery = (
     FROM orchestration_v2_projection_threads AS threads
     INNER JOIN projection_projects AS projects
       ON projects.project_id = threads.project_id
-    WHERE ${searchableThreadCondition(sql, "threads")}
+    WHERE ${searchableThreadCondition(sql, "threads", archivedOnly)}
       AND projects.deleted_at IS NULL
       ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
       AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
@@ -525,7 +527,7 @@ export const messageHitsQuery = (
             messages.created_at AS "messageCreatedAt"
           FROM orchestration_v2_projection_messages AS messages
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
-          WHERE ${indexedMessageCondition(sql)}
+          WHERE ${indexedMessageCondition(sql, "messages", archivedOnly)}
             -- A scan reads every message it passes, so it stops at the newest ones.
             AND messages.rowid > (
               SELECT coalesce(max(rowid), 0) FROM orchestration_v2_projection_messages
@@ -648,7 +650,7 @@ export class ThreadSearch extends Context.Service<
     /** Message text matches, for clients that rank their own thread list. */
     readonly search: (
       input: OrchestrationSearchThreadsInput &
-        Pick<OrchestrationV2SearchThreadsInput, "projectIds">,
+        Pick<OrchestrationV2SearchThreadsInput, "projectIds" | "includeArchived">,
     ) => Effect.Effect<OrchestrationSearchThreadsResult, ThreadSearchError>;
     /**
      * Title, branch, pull request, and project matches ranked as the command
@@ -831,6 +833,7 @@ export const make = Effect.gen(function* () {
   const searchMessages = Effect.fn("ThreadSearch.search")(function* (
     input: OrchestrationSearchThreadsInput & {
       readonly projectIds: ReadonlyArray<ProjectId> | null;
+      readonly includeArchived?: boolean;
       /** Threads the caller already lists, which must not use up the limit. */
       readonly excludedThreadIds?: ReadonlySet<ThreadId>;
       /** Off for an agent's search, which has no use for the user's picks. */
@@ -861,11 +864,18 @@ export const make = Effect.gen(function* () {
           has("orchestration_v2_message_cjk_search"),
         );
         if (messageSearch === null) return [];
-        return yield* searchRows({
-          ...messageSearch,
+        const scope = {
           projectIds: input.projectIds,
           excludedThreadIds: [...(input.excludedThreadIds ?? [])],
-        });
+        };
+        const live = yield* searchRows({ ...messageSearch, ...scope });
+        // Archive entries deliberately do not participate in the live FTS index.
+        // Reuse the bounded scan and all existing message visibility fences.
+        if (!input.includeArchived) return live;
+        const scan = buildMessageSearch(input.query, false, false);
+        if (!scan) return live;
+        const archived = yield* searchRows({ ...scan, ...scope, archivedOnly: true });
+        return [...live, ...archived];
       }),
     );
     const best = new Map<ThreadId, Hit>();

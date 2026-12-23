@@ -20,6 +20,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+export const PermissionActor = Context.Reference<
+  { readonly actor: string; readonly device: string } | undefined
+>("t3/orchestration-v2/PermissionActor", { defaultValue: () => undefined });
+
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
   { defaultValue: () => false },

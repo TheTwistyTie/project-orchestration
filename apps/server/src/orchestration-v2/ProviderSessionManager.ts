@@ -1150,6 +1150,8 @@ export const layerWithOptions = (
       const writeReleasedSessionEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedSessionEvents",
       )(function* (input: {
+        readonly shutdownConfirmed: boolean;
+        readonly awaitingClose: boolean;
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
@@ -1163,6 +1165,7 @@ export const layerWithOptions = (
         const payload: OrchestrationV2ProviderSession = {
           ...providerSession,
           status: releaseStatusFor(input.reason),
+          shutdownConfirmed: input.shutdownConfirmed,
           ...(providerSession.extensionStatuses === undefined ? {} : { extensionStatuses: [] }),
           updatedAt: now,
           lastError:
@@ -1198,7 +1201,10 @@ export const layerWithOptions = (
         });
         // Compare and clear in one step: a replacement may publish its generation if this fiber yields.
         yield* Effect.sync(() => {
-          if (latestOpenGeneration.get(key) === input.entry.openGeneration) {
+          if (
+            !input.awaitingClose &&
+            latestOpenGeneration.get(key) === input.entry.openGeneration
+          ) {
             latestOpenGeneration.delete(key);
           }
         });
@@ -1708,6 +1714,8 @@ export const layerWithOptions = (
         );
 
       const writeReleaseRecords = (input: {
+        readonly shutdownConfirmed: boolean;
+        readonly awaitingClose: boolean;
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
@@ -1868,7 +1876,7 @@ export const layerWithOptions = (
             Effect.forkDetach,
           );
         }
-        return closeExit;
+        return { closeExit, closeFiber };
       });
 
       const releaseEntry = (input: {
@@ -1923,11 +1931,13 @@ export const layerWithOptions = (
                       input.detachedThreadId,
                     );
                   }
-                  const closeExit = yield* closeScopeWithin(entry.scope, {
+                  const { closeExit, closeFiber } = yield* closeScopeWithin(entry.scope, {
                     providerSessionId: input.providerSessionId,
                     reason: input.reason,
                   });
                   const records = {
+                    shutdownConfirmed: Option.isSome(closeExit) && Exit.isSuccess(closeExit.value),
+                    awaitingClose: Option.isNone(closeExit),
                     entry,
                     reason: input.reason,
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
@@ -1936,6 +1946,19 @@ export const layerWithOptions = (
                     ...detachedThread,
                   };
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));
+                  if (Option.isNone(closeExit)) {
+                    // Publish late evidence only for this generation. A replacement owns its own status.
+                    yield* Fiber.join(closeFiber).pipe(
+                      Effect.flatMap((exit) =>
+                        writeReleasedSessionEvents({
+                          ...records,
+                          shutdownConfirmed: Exit.isSuccess(exit),
+                          awaitingClose: false,
+                        }),
+                      ),
+                      FiberSet.run(releaseRecordRetries),
+                    );
+                  }
                   if (Exit.isFailure(recorded)) {
                     yield* retryReleaseRecords(records);
                     return yield* recorded;

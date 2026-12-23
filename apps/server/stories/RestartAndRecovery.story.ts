@@ -12,6 +12,23 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     continueThreadsAfterServerUpdate: false,
   });
 
+  it.effect("keeps a paused queue stopped during automatic startup recovery", () => {
+    const t1 = Thread.ref("paused-at-restart");
+    return autoContinueStory(
+      Story.runningTurn(t1, "active"),
+      Story.when(
+        Thread.updateMetadata(t1, { queueControl: { paused: true, expectedRevision: 0 } }),
+      ),
+      Story.when(Thread.queue(t1, "wait for resume")),
+      Story.reconcile("startup"),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(p.thread.queueControl, { paused: true, revision: 1 });
+        assert.equal(p.runs[0]?.status, "cancelled");
+        assert.isTrue(p.runs.some((r) => r.status === "queued"));
+        assert.isTrue(p.runs.every((r) => r.status === "queued" || r.status === "cancelled"));
+      }),
+    );
+  });
   it.effect(
     "cancels an interrupted turn on startup and automatically continues it when enabled",
     () => {

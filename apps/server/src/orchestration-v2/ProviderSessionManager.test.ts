@@ -2950,6 +2950,54 @@ it.effect(
     }),
 );
 
+it.effect("ProviderSessionManagerV2 confirms shutdown only when a timed out close completes", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const scopeCloseReached = yield* Deferred.make<void>();
+    const scopeCloseGate = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-shared-idle-stop");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const releasing = yield* manager
+        .release({ providerSessionId, reason: "manual_shutdown" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(scopeCloseReached);
+      yield* TestClock.adjust("31 seconds");
+      yield* Fiber.join(releasing);
+      const readSession = projectionStore
+        .getThreadProjection(threadId)
+        .pipe(Effect.map((p) => p.providerSessions.find((s) => s.id === providerSessionId)));
+      assert.isFalse((yield* readSession)?.shutdownConfirmed);
+      const afterSequence = yield* eventSink.latestSequence();
+      yield* Deferred.succeed(scopeCloseGate, undefined);
+      yield* eventSink.stream({ afterSequence, eventType: "provider-session.updated" }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "provider-session.updated" && event.payload.shutdownConfirmed === true,
+        ),
+        Stream.runHead,
+      );
+      assert.isTrue((yield* readSession)?.shutdownConfirmed);
+    }).pipe(
+      Effect.provide(
+        layerTest({ state, scopeCloseReached, scopeCloseGate, hangSessionScopeClose: true }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 marks a shared session stopped after its last thread idle-unloads",
   () =>

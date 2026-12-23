@@ -172,6 +172,36 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     }),
   );
 
+  it.effect("runs project knowledge with the restricted Claude text runner", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({
+          structured_output: {
+            summary: "Habitat",
+            direction: "Build",
+            plan: "Plan",
+            decisions: "",
+            questions: "",
+          },
+        }),
+        stdinMustContain: "project records",
+        expectedTools: "",
+        argsMustContain: "--tools  --setting-sources  --disable-slash-commands",
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const result = yield* service.generateProjectSummary!({
+            cwd: process.cwd(),
+            prompt: "project records",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+          });
+          expect(result.summary).toBe("Habitat");
+        }),
+    ),
+  );
   it.effect(
     "generates thread titles outside the project with tools, skills, and hooks disabled",
     () =>

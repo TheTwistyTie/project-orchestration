@@ -55,6 +55,51 @@ const desktopAndLocalOnly: ManagedPolicyDocument = {
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "EnvironmentAuth administrative operations",
   (it) => {
+    it.effect("pairs a scoped mobile client only during an opted-in Pilot session", () =>
+      Effect.gen(function* () {
+        const base = yield* ManagedPolicy.fromDocument("test", undefined);
+        const paired = yield* ManagedPolicy.restrictPilot(base, true);
+        const local = yield* ManagedPolicy.restrictPilot(base);
+        assert.deepEqual(paired.summary?.limits?.clients, ["desktop", "remote"]);
+        assert.equal(paired.summary?.limits?.linkedEnvironments, false);
+        assert.equal(paired.summary?.limits?.connect, false);
+        const managed = yield* ManagedPolicy.fromDocument("test", desktopAndLocalOnly);
+        assert.deepEqual(
+          (yield* ManagedPolicy.restrictPilot(managed, true)).summary?.limits?.clients,
+          ["desktop"],
+        );
+        yield* Effect.gen(function* () {
+          const auth = yield* EnvironmentAuth.EnvironmentAuth;
+          const sessions = yield* SessionStore.SessionStore;
+          const grant = yield* auth.issuePairingCredential({
+            scopes: ["orchestration:read", "orchestration:operate"],
+          });
+          const exchange = () =>
+            auth.exchangeBootstrapCredentialForAccessToken(
+              grant.credential,
+              undefined,
+              { deviceType: "mobile" },
+              { proofKeyThumbprint: "test-mobile-key" },
+            );
+          const session = yield* exchange();
+          assert.equal(session.token_type, "DPoP");
+          assert.sameMembers(session.scope.split(" "), [
+            "orchestration:read",
+            "orchestration:operate",
+          ]);
+          yield* exchange().pipe(Effect.flip);
+          assert.lengthOf(yield* sessions.listActive(), 1);
+          const localAuth = yield* EnvironmentAuth.make.pipe(
+            Effect.provide(
+              Layer.merge(ManagedPolicy.layerTest(local.document), layerServerConfig()),
+            ),
+          );
+          assert.lengthOf(yield* sessions.listActive(), 0);
+          yield* localAuth.issuePairingCredential().pipe(Effect.flip);
+        }).pipe(Effect.provide(layerEnvironmentAuth(undefined, paired.document)));
+      }),
+    );
+
     it.effect("refuses pairing links when the policy does not allow remote clients", () =>
       Effect.gen(function* () {
         const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;

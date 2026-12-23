@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import { permissionOriginChanged } from "./permissionOrigin.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -53,6 +54,8 @@ export interface RuntimeRequestServiceV2Shape {
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly requestId: RuntimeRequestId;
+    readonly decisionCommandId?: string;
+    readonly claim?: Effect.Effect<boolean, unknown>;
     readonly decision?: ProviderApprovalDecision;
     readonly feedback?: string;
     readonly answers?: ProviderUserInputAnswers;
@@ -81,6 +84,27 @@ export const layer: Layer.Layer<
           if (request === undefined) {
             return yield* new RuntimeRequestResponseExecutionError({
               reason: "request-missing",
+              threadId: input.threadId,
+              providerSessionId: input.providerSessionId,
+              requestId: input.requestId,
+            });
+          }
+          if (request.deliveryStatus === "delivered") return;
+          const claim = Effect.gen(function* () {
+            if (request.decisionCommandId && (!input.claim || !(yield* input.claim)))
+              return yield* new RuntimeRequestResponseExecutionError({
+                reason: "request-not-resumable",
+                requestId: input.requestId,
+                providerSessionId: input.providerSessionId,
+                threadId: input.threadId,
+              });
+          });
+          if (
+            request.deliveryStatus === "unconfirmed" ||
+            (request.decisionCommandId && request.decisionCommandId !== input.decisionCommandId)
+          ) {
+            return yield* new RuntimeRequestResponseExecutionError({
+              reason: "request-not-resumable",
               threadId: input.threadId,
               providerSessionId: input.providerSessionId,
               requestId: input.requestId,
@@ -115,6 +139,37 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
+          // Delivery may be retried well after the original decision committed.
+          if (input.decision !== "decline" && input.decision !== "cancel") {
+            const { node } = yield* projections.getRuntimeResponseContext(
+              input.threadId,
+              input.requestId,
+            );
+            if (
+              yield* permissionOriginChanged(
+                projections,
+                input.threadId,
+                node?.runId,
+                request.createdAt,
+              )
+            ) {
+              // Never leave an agent waiting on an authorization invalidated by its parent.
+              if (input.decision !== undefined) {
+                yield* claim;
+                yield* session.value.respondToRuntimeRequest({
+                  requestId: input.requestId,
+                  decision: "decline",
+                });
+              }
+              return yield* new RuntimeRequestResponseExecutionError({
+                reason: "request-not-resumable",
+                threadId: input.threadId,
+                providerSessionId: input.providerSessionId,
+                requestId: input.requestId,
+              });
+            }
+          }
+          yield* claim;
           yield* session.value.respondToRuntimeRequest({
             requestId: input.requestId,
             ...(input.decision === undefined ? {} : { decision: input.decision }),

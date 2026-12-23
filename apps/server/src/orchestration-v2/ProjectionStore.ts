@@ -1,3 +1,4 @@
+import { coordinatorContext } from "../project/CoordinatorContext.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
@@ -243,6 +244,7 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
+  | "pending-restrictions"
   | "unread-steers";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
@@ -609,6 +611,8 @@ export interface ProjectionRecordFilter {
   readonly latestRunLimit?: number;
   /** Keeps the run `latestExecutedRun` picks even when `runStatuses` excludes it. Ignores `includeLatestRun`. */
   readonly includeLatestExecutedRun?: true;
+  /** Permission checks only. Idle cleanup can detach a confirmed shutdown. */
+  readonly includeOwnedShutdownReceipts?: true;
   readonly providerTurnThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly runningProviderTurnsOnly?: true;
   /** Keeps the highest-ordinal turn of the selected provider thread. */
@@ -931,6 +935,19 @@ export interface ProjectionStoreV2Shape {
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
+  readonly coordinatorContext: (
+    projectId: ProjectId,
+    threadId: ThreadId,
+    mode: string,
+    checkout?: { branch: string | null; worktreePath: string | null },
+  ) => Effect.Effect<string, ProjectionStoreV2Error>;
+  readonly projectInboxInterval: (
+    projectId: ProjectId,
+    threadId: ThreadId,
+  ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  readonly isProjectCoordinator: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread, ProjectionStoreV2Error>;
@@ -1218,6 +1235,7 @@ export interface ProjectionStoreV2Shape {
       readonly userTurnLimit?: number | undefined;
       readonly deferWork?: boolean | DeferredWorkMode | undefined;
       readonly pruneOffWindowMessages?: boolean | undefined;
+      readonly omitOffWindowDecisions?: boolean | undefined;
       readonly anchorItemId?: TurnItemId | undefined;
       readonly anchorThreadId?: ThreadId | undefined;
       readonly requiredRunId?: RunId | undefined;
@@ -5992,9 +6010,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : sql<PayloadRow>`
             SELECT sessions.payload_json
             FROM orchestration_v2_projection_provider_sessions AS sessions
-            INNER JOIN orchestration_v2_projection_provider_session_bindings AS bindings
-              ON bindings.provider_session_id = sessions.provider_session_id
-            WHERE bindings.thread_id = ${threadId}
+            WHERE sessions.provider_session_id IN (
+              SELECT provider_session_id FROM orchestration_v2_projection_provider_session_bindings
+              WHERE thread_id = ${threadId}
+              ${
+                filter?.includeOwnedShutdownReceipts
+                  ? sql`
+                UNION
+                SELECT pt.provider_session_id
+                FROM orchestration_v2_projection_provider_threads AS pt
+                JOIN orchestration_v2_projection_provider_sessions AS receipt
+                  ON receipt.provider_session_id = pt.provider_session_id
+                WHERE pt.thread_id = ${threadId}
+                  AND receipt.status IN ('stopped', 'error')
+                  AND json_type(receipt.payload_json, '$.shutdownConfirmed') = 'true'
+              `
+                  : sql``
+              }
+            )
             ${
               window === undefined
                 ? sql``
@@ -6228,6 +6261,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT payload_json FROM orchestration_v2_projection_runtime_requests
             WHERE thread_id = ${threadId}
               AND (status IN ('pending','waiting')
+                -- Keep uncertain decisions visible on reconnect even when their
+                -- originating turns have scrolled out of the snapshot.
+                ${
+                  window.omitOffWindowDecisions
+                    ? sql``
+                    : sql`
+                OR (status='resolved' AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.deliveryStatus') IN ('pending','sending') END)
+                OR runtime_request_id IN (
+                  SELECT runtime_request_id FROM orchestration_v2_projection_runtime_requests
+                  WHERE thread_id = ${threadId} AND status = 'resolved'
+                    AND CASE WHEN json_valid(payload_json) THEN
+                      json_extract(payload_json, '$.deliveryStatus') = 'unconfirmed'
+                    END
+                  ORDER BY resolved_at DESC, runtime_request_id DESC
+                  LIMIT ${Math.max(1, window.rowLimit)}
+                )`
+                }
                 OR node_id IN (SELECT value FROM json_each(${cohortNodeIds}))
                 OR provider_turn_id IN (SELECT value FROM json_each(${cohortProviderTurnIds})))
             ORDER BY created_at ASC, runtime_request_id ASC
@@ -7186,6 +7236,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
               `;
+            case "pending-restrictions":
+              return sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.pendingRestriction')='object' END`;
             case "unread-steers":
               return sql`
                 SELECT item.thread_id
@@ -7305,6 +7357,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 UNION ALL
                 SELECT thread_id FROM orchestration_v2_projection_runtime_requests
                 WHERE status = 'pending'
+                UNION ALL
+                SELECT thread_id FROM orchestration_v2_projection_runtime_requests
+                WHERE status='resolved' AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.deliveryStatus') IN ('pending','sending') END
                 UNION ALL
                 -- One bound thread stops the session. The other queries pick up
                 -- bound threads with work and leave idle siblings alone.
@@ -8370,7 +8425,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             `,
             runtimeRequests: sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_runtime_requests
-              WHERE thread_id = ${threadId} AND status = 'pending'
+              WHERE thread_id = ${threadId} AND (status = 'pending' OR (status='resolved' AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.deliveryStatus') IN ('pending','sending') END))
               ORDER BY created_at ASC, runtime_request_id ASC
             `,
             // CROSS JOIN keeps empty run cohorts out of message history; the run index bounds each lookup.
@@ -12059,6 +12114,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               userTurnLimit: options.userTurnLimit,
               deferWork: options.deferWork,
               pruneOffWindowMessages: options.pruneOffWindowMessages,
+              omitOffWindowDecisions: options.omitOffWindowDecisions,
               ...(historyAnchor?.threadId === threadId
                 ? { anchorItemId: historyAnchor.itemId }
                 : {}),
@@ -14063,6 +14119,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadShell: readOnReader(getThreadShell),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
+      coordinatorContext: (projectId, threadId, mode, checkout) =>
+        coordinatorContext(sql, projectId, threadId, mode, checkout).pipe(
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
+      projectInboxInterval: Effect.fn("ProjectionStore.projectInboxInterval")(
+        (projectId: ProjectId, threadId: ThreadId) =>
+          sql<{
+            minutes: number;
+          }>`SELECT coalesce(json_extract(o.record,'$.agingMinutes'),5) AS minutes FROM project_ownership_members m JOIN project_ownership o USING(logical_id) WHERE m.project_id=${projectId} AND json_extract(o.record,'$.coordinator.ready')=1 LIMIT 1`.pipe(
+            Effect.map(([row]) =>
+              row ? ([1, 5, 15, 30].includes(row.minutes) ? row.minutes : 5) * 60000 : null,
+            ),
+            Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+          ),
+      ),
+      isProjectCoordinator: Effect.fn("ProjectionStore.isProjectCoordinator")(
+        (threadId: ThreadId) =>
+          sql`SELECT 1 FROM project_ownership WHERE json_extract(record,'$.coordinator.threadId')=${threadId} LIMIT 1`.pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+          ),
+      ),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
