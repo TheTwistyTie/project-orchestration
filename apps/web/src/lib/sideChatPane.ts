@@ -30,6 +30,7 @@ export function isInSideChatPane(target: EventTarget | null): boolean {
  * the parent through `hostRightPanel`; diff selection and the drawer are not panel state.
  */
 export interface SideChatParentPanel {
+  readonly dashboardDetail?: boolean;
   /** The thread whose panel shows the embedded one. */
   readonly hostRef: ScopedThreadRef;
   readonly openToolDiff: (target: ToolCallDiffTarget) => void;

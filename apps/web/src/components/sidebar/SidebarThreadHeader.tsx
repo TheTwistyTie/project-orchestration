@@ -24,6 +24,7 @@ export interface SidebarThreadHeaderProps {
   showNewThreadInProjectHint: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   searchQuery: string;
+  unified?: boolean;
   onSearchQueryChange: (value: string) => void;
   onSearchFocus: () => void;
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
@@ -43,6 +44,7 @@ export function SidebarThreadHeader({
   showNewThreadInProjectHint,
   searchInputRef,
   searchQuery,
+  unified,
   onSearchQueryChange,
   onSearchFocus,
   onSearchKeyDown,
@@ -73,8 +75,10 @@ export function SidebarThreadHeader({
           onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           onFocus={onSearchFocus}
           onKeyDown={onSearchKeyDown}
-          placeholder={gt({ context: "search field placeholder" })`Search`}
-          aria-label={gt`Search threads`}
+          placeholder={
+            unified ? gt`Search everything` : gt({ context: "search field placeholder" })`Search`
+          }
+          aria-label={unified ? gt`Search projects, threads and messages` : gt`Search threads`}
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={resultsVisible}

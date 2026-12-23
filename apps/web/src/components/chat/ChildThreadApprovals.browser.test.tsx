@@ -52,4 +52,25 @@ it("shows a failed decision and clears the error when the user retries", async (
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  expect(state.respond.mock.calls[1]?.[0].input.commandId).toEqual(
+    state.respond.mock.calls[0]?.[0].input.commandId,
+  );
+});
+
+it("shares one child decision across two open cards", async () => {
+  const thread = setup();
+  const result = Promise.withResolvers<ReturnType<typeof AsyncResult.success>>();
+  state.respond.mockReset().mockReturnValue(result.promise);
+  await using screen = await render(
+    <>
+      <ChildThreadApprovals threadRef={thread} />
+      <ChildThreadApprovals threadRef={thread} />
+    </>,
+  );
+  const buttons = screen.getByRole("button", { name: "Approve", exact: true });
+  await buttons.first().click();
+  await expect.element(buttons.last()).toBeDisabled();
+  expect(state.respond).toHaveBeenCalledOnce();
+  result.resolve(AsyncResult.success(undefined));
+  await expect.element(buttons.last()).toBeEnabled();
 });

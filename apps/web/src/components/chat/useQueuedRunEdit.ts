@@ -93,6 +93,7 @@ interface EditingQueuedRun {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly messageId: MessageId;
+  readonly queueEditRevision?: number;
   readonly originalText: string;
   readonly originalModelSelection?: ModelSelection;
   readonly followsThreadSelection: boolean;
@@ -203,6 +204,7 @@ async function submitQueuedRunEdit(input: {
       input: {
         threadId: editing.threadId,
         runId: editing.runId,
+        expectedQueueEditRevision: editing.queueEditRevision ?? 0,
         text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
         edit: {
@@ -221,9 +223,22 @@ async function submitQueuedRunEdit(input: {
         },
       },
     });
-    return result._tag === "Failure" ? m(msg("Could not save the edited queued message.")) : null;
+    return result._tag === "Failure"
+      ? m(
+          msg(
+            "The message may have changed or started. Copy your draft before reopening it to compare.",
+          ),
+        )
+      : null;
   } catch (error) {
-    return thrownErrorMessage(error, m) ?? m(msg("Could not save the edited queued message."));
+    return (
+      thrownErrorMessage(error, m) ??
+      m(
+        msg(
+          "The message may have changed or started. Copy your draft before reopening it to compare.",
+        ),
+      )
+    );
   }
 }
 
@@ -360,7 +375,7 @@ export function useQueuedRunEdit(input: {
       const store = useComposerDraftStore.getState();
       store.clearComposerContent(target);
       store.clearDraftThread(target);
-      store.setPrompt(target, text);
+      store.setPrompt(target, text, run?.queueEditRevision ?? 0);
       if (run && !followsThreadSelection)
         store.setModelSelection(target, run.modelSelection, {
           explicit: true,
@@ -398,6 +413,9 @@ export function useQueuedRunEdit(input: {
         runId: request.runId,
         messageId: request.messageId,
         originalText: text,
+        queueEditRevision: resume
+          ? (savedDraft?.queueEditRevision ?? 0)
+          : (run?.queueEditRevision ?? 0),
         followsThreadSelection,
         ...(originalModelSelection ? { originalModelSelection } : {}),
         originalAttachments: request.attachments,
@@ -698,7 +716,16 @@ export function useQueuedRunEdit(input: {
       return;
     }
     if (error !== null) return;
-    if (changedAfterSave) return;
+    if (changedAfterSave) {
+      if (activeEdit?.runId === editing.runId) {
+        const queueEditRevision = (editing.queueEditRevision ?? 0) + 1;
+        queuedRunEdits.update(editKey, (edit) => ({ ...edit, queueEditRevision }));
+        const store = useComposerDraftStore.getState();
+        const draft = store.getComposerDraft(draftTarget);
+        if (draft) store.setPrompt(draftTarget, draft.prompt, queueEditRevision);
+      }
+      return;
+    }
     releaseDraftAttachments(newAttachments);
     clearEditDraft(editing.runId);
     if (currentRouteThreadKeyRef.current === editKey) {

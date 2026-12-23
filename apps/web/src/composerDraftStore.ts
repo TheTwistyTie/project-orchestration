@@ -405,6 +405,7 @@ type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
+  queueEditRevision: Schema.optionalKey(Schema.Number),
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
   terminalContexts: Schema.optionalKey(Schema.Array(PersistedTerminalContextDraft)),
@@ -534,6 +535,7 @@ const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler
 
 export interface ComposerThreadDraftState {
   prompt: string;
+  queueEditRevision?: number;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
   nonPersistedImageIds: string[];
@@ -737,7 +739,7 @@ interface ComposerDraftStoreState {
   finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
-  setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
+  setPrompt: (threadRef: ComposerThreadTarget, prompt: string, queueEditRevision?: number) => void;
   setTerminalContexts: (threadRef: ComposerThreadTarget, contexts: TerminalContextDraft[]) => void;
   setModelSelection: (
     threadRef: ComposerThreadTarget,
@@ -1724,6 +1726,24 @@ export function resolveComposerDraftKey(
   return threadKey.length > 0 ? threadKey : null;
 }
 
+// The dashboard keeps the original thread draft. Activity uses its own content
+// in both full and detached views, without creating a second thread session.
+const ACTIVITY_DRAFT_PREFIX = "coordinator-activity:";
+export function coordinatorActivityDraftId(ref: ScopedThreadRef): DraftId {
+  return DraftId.make(ACTIVITY_DRAFT_PREFIX + scopedThreadKey(ref));
+}
+
+function activityDraftRef(key: string): ScopedThreadRef | null {
+  return key.startsWith(ACTIVITY_DRAFT_PREFIX)
+    ? parseScopedThreadKey(key.slice(ACTIVITY_DRAFT_PREFIX.length))
+    : null;
+}
+
+// Share the next provider pick only. Queued edits, attachments and text keep their own keys.
+export function composerSelectionTarget(target: ComposerThreadTarget): ComposerThreadTarget {
+  return typeof target === "string" ? (activityDraftRef(target) ?? target) : target;
+}
+
 const QUEUED_RUN_EDIT_DRAFT_PREFIX = "queued-edit:";
 
 // Thread and run ids both contain colons, so the run id is encoded to keep the thread key parseable.
@@ -1743,10 +1763,31 @@ export function questionAttachmentDraftEnvironmentPrefix(environmentId: Environm
   return `${encodeURIComponent(JSON.stringify(environmentId))}:question-`;
 }
 
+const dashboardPrefix = "project-coordinator:draft:";
+const decodeDashboard = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+function dashboardDraftScope(key: string) {
+  if (!key.startsWith(dashboardPrefix)) return null;
+  const scope = Option.getOrNull(decodeDashboard(key.slice(dashboardPrefix.length)));
+  if (
+    scope?.length !== 2 ||
+    !scope[0] ||
+    !scope[1] ||
+    key !== dashboardPrefix + JSON.stringify(scope)
+  )
+    return null;
+  return scopeProjectRef(EnvironmentId.make(scope[0]), ProjectId.make(scope[1]));
+}
 function draftKeyBelongsToEnvironment(draftKey: string, environmentId: EnvironmentId): boolean {
   return (
-    (queuedRunEditThreadRef(draftKey) ?? parseScopedThreadKey(draftKey))?.environmentId ===
-      environmentId || draftKey.startsWith(questionAttachmentDraftEnvironmentPrefix(environmentId))
+    (
+      dashboardDraftScope(draftKey) ??
+      activityDraftRef(draftKey) ??
+      queuedRunEditThreadRef(draftKey) ??
+      parseScopedThreadKey(draftKey)
+    )?.environmentId === environmentId ||
+    draftKey.startsWith(questionAttachmentDraftEnvironmentPrefix(environmentId))
   );
 }
 
@@ -1763,6 +1804,7 @@ function resolveComposerThreadId(
   }
   return (
     state.draftThreadsByThreadKey[normalizedTarget]?.threadId ??
+    activityDraftRef(normalizedTarget)?.threadId ??
     queuedRunEditThreadRef(normalizedTarget)?.threadId ??
     null
   );
@@ -1787,6 +1829,9 @@ export function resolveLiveComposerDraftTarget(
   const state = composerDraftStore.getState();
   const promoted = state.promotedDraftRedirects[target];
   if (promoted) return promoted;
+  // An empty activity composer is backed by a live thread, just like the direct composer.
+  // Dictation may finish after the dock has switched threads, before any text was stored.
+  if (activityDraftRef(target)) return target;
   return state.draftThreadsByThreadKey[target] || state.draftsByThreadKey[target] ? target : null;
 }
 
@@ -2070,15 +2115,21 @@ function normalizePersistedDraftThreads(
         continue;
       }
       const candidateDraftThread = rawDraftThread as Record<string, unknown>;
-      const parsedThreadRef = parseScopedThreadKey(threadKeyOrId);
+      // The first-send dashboard id embeds both scopes and contains colons.
+      // Legacy hydration would treat "project-coordinator" as the host.
+      const dashboard = dashboardDraftScope(threadKeyOrId);
+      if (dashboard && dashboard.projectId !== candidateDraftThread.projectId) continue;
+      const parsedThreadRef = dashboard ? null : parseScopedThreadKey(threadKeyOrId);
       const threadKey = normalizeLegacyComposerStorageKey(threadKeyOrId);
-      const threadId =
-        parsedThreadRef?.threadId ??
-        (typeof candidateDraftThread.threadId === "string" &&
-        candidateDraftThread.threadId.length > 0
-          ? (candidateDraftThread.threadId as ThreadId)
-          : (threadKeyOrId as ThreadId));
+      const threadId = dashboard
+        ? ThreadId.make(threadKeyOrId)
+        : (parsedThreadRef?.threadId ??
+          (typeof candidateDraftThread.threadId === "string" &&
+          candidateDraftThread.threadId.length > 0
+            ? (candidateDraftThread.threadId as ThreadId)
+            : (threadKeyOrId as ThreadId)));
       const environmentId =
+        dashboard?.environmentId ??
         parsedThreadRef?.environmentId ??
         (typeof candidateDraftThread.environmentId === "string" &&
         candidateDraftThread.environmentId.length > 0
@@ -2445,6 +2496,9 @@ function normalizePersistedDraftsByThreadId(
             })();
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
+      ...(typeof draftCandidate.queueEditRevision === "number"
+        ? { queueEditRevision: draftCandidate.queueEditRevision }
+        : {}),
       attachments,
       ...(files.length > 0 ? { files } : {}),
       ...(terminalContexts.length > 0 ? { terminalContexts } : {}),
@@ -2601,6 +2655,9 @@ export function partializeComposerDraftStoreState(
     }
     const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
       prompt: draft.prompt,
+      ...(draft.queueEditRevision === undefined
+        ? {}
+        : { queueEditRevision: draft.queueEditRevision }),
       attachments,
       ...(draft.files.length > 0
         ? {
@@ -3538,16 +3595,21 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
-        setPrompt: (threadRef, prompt) => {
+        setPrompt: (threadRef, prompt, queueEditRevision) => {
           const current = get();
           const threadKey = resolveComposerDraftKey(current, threadRef);
-          if (!threadKey || (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt) {
+          if (
+            !threadKey ||
+            (queueEditRevision === undefined &&
+              (current.draftsByThreadKey[threadKey]?.prompt ?? "") === prompt)
+          ) {
             return;
           }
           set((state) => {
             const existing = state.draftsByThreadKey[threadKey] ?? createEmptyThreadDraft();
             const nextDraft: ComposerThreadDraftState = {
               ...existing,
+              ...(queueEditRevision === undefined ? {} : { queueEditRevision }),
               prompt,
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
@@ -4866,6 +4928,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const destinationEnvironmentId =
               typeof to === "string"
                 ? (state.draftThreadsByThreadKey[toKey]?.environmentId ??
+                  activityDraftRef(toKey)?.environmentId ??
                   queuedRunEditThreadRef(toKey)?.environmentId ??
                   parseScopedThreadKey(toKey)?.environmentId ??
                   null)
@@ -4955,9 +5018,9 @@ export function subscribeComposerDraftModelReconciliation(input: {
     for (const [key, draft] of Object.entries(state.draftsByThreadKey)) {
       // Local drafts can materialize a shell before their first turn is submitted.
       if (state.draftThreadsByThreadKey[key] || draft.activeProvider === null) continue;
-      const ref = parseScopedThreadKey(key);
+      const ref = activityDraftRef(key) ?? parseScopedThreadKey(key);
       const pick = draft.modelSelectionByProvider[draft.activeProvider];
-      if (!ref || !pick || !threadKeys.has(key)) continue;
+      if (!ref || !pick || !threadKeys.has(scopedThreadKey(ref))) continue;
       const thread = get(input.threadShellAtom(ref));
       if (!thread || !draftModelPickMatchesThread(pick, thread.modelSelection)) continue;
       // The pick can match an old model while an earlier pick in flight still replaces it.

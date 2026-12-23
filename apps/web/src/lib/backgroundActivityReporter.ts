@@ -21,9 +21,8 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { randomUUID } from "./utils";
+import { clientProfileId } from "./clientProfileId";
 
-const CLIENT_ID_STORAGE_KEY = "t3.backgroundActivity.clientId";
 const REPORT_INTERVAL_MS = 75_000;
 // Capped tightly so a stalled lookup cannot push renewals past the 120s lease.
 const STATE_LOOKUP_TIMEOUT_MS = 2_000;
@@ -100,18 +99,6 @@ function stableScopeKey(environmentId: EnvironmentId, scope: BackgroundScope): s
   }
 }
 
-function getClientId(): string {
-  try {
-    const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
-    if (existing) return existing;
-    const next = randomUUID();
-    window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, next);
-    return next;
-  } catch {
-    return "ephemeral-browser-client";
-  }
-}
-
 function resolveClientKind(): ClientActivityReportInput["clientKind"] {
   return window.desktopBridge ? "desktop-renderer" : "web";
 }
@@ -144,7 +131,7 @@ function createActivityReport(
   }
   return {
     environmentId,
-    clientId: getClientId(),
+    clientId: clientProfileId(),
     clientKind: resolveClientKind(),
     visible: document.visibilityState === "visible",
     focused: document.hasFocus(),

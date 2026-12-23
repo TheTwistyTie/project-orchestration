@@ -1,3 +1,4 @@
+import { isHumanPrompt } from "@t3tools/shared/projectConversation";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -100,6 +101,7 @@ export function QueuedRunsControl({
   ref,
   ...props
 }: {
+  readonly directOnly?: boolean;
   readonly ref?: Ref<QueuedRunsControlHandle>;
   readonly canOperateThread: boolean;
   readonly steerShortcut?: KeybindingShortcut | null;
@@ -145,9 +147,14 @@ export function QueuedRunsControl({
     queuedImageAttachmentResources,
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
-  const queued = workflow?.queuedRuns ?? [];
+  const queued = (workflow?.queuedRuns ?? []).filter(
+    ({ message }) =>
+      !props.directOnly ||
+      (message && message.projectAudience?.audience !== "operational" && isHumanPrompt(message)),
+  );
   const activeRun = workflow?.activeRun ?? null;
   const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
+    !projection?.thread.queueControl?.paused &&
     !props.workspaceMissing &&
     (workflow?.canSendNow === true ||
       (workflow?.canPromoteToSteer === true &&

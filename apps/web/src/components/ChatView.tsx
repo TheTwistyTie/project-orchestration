@@ -1,12 +1,26 @@
+import { useContext } from "react";
+import { createPortal } from "react-dom";
+import { PauseIcon, PlayIcon } from "lucide-react";
+import { requestThreadPermission, usePermissionChanges } from "./chat/threadPermissionChanges";
+import {
+  PermissionHistory,
+  CoordinatorActivity,
+  CoordinatorDecisions,
+  DashboardSlots,
+  CoordinatorPreview,
+} from "./chat/CoordinatorActivity";
+import { isHumanPrompt, type ActivityGroup } from "../projectConversation";
+import { PROJECT_COORDINATOR_PREFIX } from "@t3tools/contracts";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { T, msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
+  runtimeModeConfig,
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
 } from "./chat/runtimeModeConfig";
@@ -40,10 +54,11 @@ import {
   reconcileOptimisticUserMessages,
 } from "./chat/optimisticUserMessages";
 import { useTimelineRewind } from "./chat/useTimelineRewind";
+import { isRuntimeModeAbove } from "@t3tools/contracts";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
-import { useComposerSend } from "./chat/useComposerSend";
+import { type CoordinatorFirstSend, useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
@@ -300,11 +315,13 @@ import {
   useSidebarPendingFileDropStore,
 } from "../sidebarPendingFileDropStore";
 import {
+  coordinatorActivityDraftId,
   composerDraftHasNonPromptContent,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
   composerTargetKey,
+  composerSelectionTarget,
   useComposerDraftStore,
   DraftId,
 } from "../composerDraftStore";
@@ -533,7 +550,8 @@ type ChatViewProps =
       onDiffPanelOpen?: () => void;
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
-      embedded?: never;
+      embedded?: SideChatParentPanel;
+      coordinatorFirstSend?: CoordinatorFirstSend;
       routeKind: "draft";
       draftId: DraftId;
     };
@@ -545,6 +563,7 @@ const ignoreComposerFocus = () => {};
 function createPromptHistoryReader(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly entries: ReadonlyArray<TimelineEntry>;
+  readonly directOnly: boolean;
   readonly renderedRows: ReturnType<typeof useQuietThreadVisibleTurnItems>;
 }) {
   const { threadRef, entries, renderedRows } = input;
@@ -572,6 +591,9 @@ function createPromptHistoryReader(input: {
       entries: buildComposerPromptHistoryEntries(
         currentEntries.flatMap((entry) =>
           entry.kind === "message" &&
+          (!input.directOnly ||
+            (entry.projectedItem?.item.type === "user_message" &&
+              isHumanPrompt(entry.projectedItem.item))) &&
           (gap === undefined ||
             entry.projectedItem === undefined ||
             entry.projectedItem.item.ordinal >= gap.ordinal)
@@ -620,6 +642,13 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
+  const coordinatorFirstSend = props.routeKind === "draft" ? props.coordinatorFirstSend : undefined;
+  const dashboardChat =
+    embedded && !parentPanel.dashboardDetail && threadId.startsWith(PROJECT_COORDINATOR_PREFIX);
+  const slots = useContext(DashboardSlots);
+  const operationalChat = !dashboardChat && threadId.startsWith(PROJECT_COORDINATOR_PREFIX);
+  const [group, setGroup] = useState<ActivityGroup>("all");
+  const reducedTimeline = dashboardChat || (operationalChat && group !== "all");
   const view = useOwnerWindow();
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
@@ -673,7 +702,11 @@ export default function ChatView(props: ChatViewProps) {
     environments.map((environment) => [environment.environmentId, environment]),
   );
   const baseComposerDraftTarget: ScopedThreadRef | DraftId =
-    routeKind === "server" ? routeThreadRef : props.draftId;
+    routeKind === "draft"
+      ? props.draftId
+      : operationalChat
+        ? coordinatorActivityDraftId(scopeThreadRef(environmentId, threadId))
+        : routeThreadRef;
   const draftThread = useComposerDraftStore((store) =>
     routeKind === "server"
       ? store.getDraftSessionByRef(routeThreadRef)
@@ -688,6 +721,30 @@ export default function ChatView(props: ChatViewProps) {
   });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
   const serverProjection = serverThreadProjection?.projection ?? null;
+  const restriction = serverProjection?.thread.pendingRestriction;
+  const restrictionSessions = restriction
+    ? serverProjection?.providerThreads.filter(
+        (pt) =>
+          pt.appThreadId === serverProjection.thread.id &&
+          pt.providerSessionId !== null &&
+          !serverProjection.providerSessions.some(
+            (s) =>
+              s.id === pt.providerSessionId &&
+              s.shutdownConfirmed &&
+              (s.status === "stopped" || s.status === "error"),
+          ),
+      )
+    : undefined;
+  const isolatedRestriction = Boolean(
+    restrictionSessions?.length &&
+    restrictionSessions.every((pt) =>
+      serverProjection?.providerSessions.some(
+        (session) =>
+          session.id === pt.providerSessionId &&
+          !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
+      ),
+    ),
+  );
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
   const fallbackDetailRef = serverThreadShell === null ? routeThreadDetailRef : null;
   const fallbackUpdatedAt = useThreadUpdatedAt(fallbackDetailRef);
@@ -838,13 +895,16 @@ export default function ChatView(props: ChatViewProps) {
     (store) => store.getComposerDraft(composerDraftTarget)?.runtimeMode ?? null,
   );
   const composerActiveProvider = useComposerDraftStore(
-    (store) => store.getComposerDraft(composerDraftTarget)?.activeProvider ?? null,
+    (store) =>
+      store.getComposerDraft(composerSelectionTarget(composerDraftTarget))?.activeProvider ?? null,
   );
   const composerModelSelectionExplicit = useComposerDraftStore(
-    (store) => store.getComposerDraft(composerDraftTarget)?.modelSelectionExplicit === true,
+    (store) =>
+      store.getComposerDraft(composerSelectionTarget(composerDraftTarget))
+        ?.modelSelectionExplicit === true,
   );
   const composerSelectedModelSelection = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
+    const draft = store.getComposerDraft(composerSelectionTarget(composerDraftTarget));
     return draft?.activeProvider
       ? (draft.modelSelectionByProvider[draft.activeProvider] ?? null)
       : null;
@@ -1273,10 +1333,13 @@ export default function ChatView(props: ChatViewProps) {
   const [, setThreadErrorBannerDismissTick] = useState(0);
   const threadErrorIsServerRuntimeError =
     localServerError === null && visibleThreadError === serverRuntime?.lastError;
-  const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
-    .settings.defaultRuntimeMode;
+  const defaultRuntimeMode = threadId.startsWith(PROJECT_COORDINATOR_PREFIX)
+    ? "approval-required"
+    : resolveProjectSettings(settings, activeThread?.projectId ?? null).settings.defaultRuntimeMode;
+  const shareSettings = isServerThread && !queuedRunEdit.isEditing;
+  const permissionChange = usePermissionChanges((state) => state.get(routeThreadKey));
   const runtimeMode =
-    composerRuntimeMode ??
+    (shareSettings ? null : composerRuntimeMode) ??
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
@@ -1657,7 +1720,7 @@ export default function ChatView(props: ChatViewProps) {
       hasRuntime: activeRuntime !== null,
       activeProviderThreadId: serverThread?.activeProviderThreadId ?? null,
     });
-  const machineLocked = workspaceLocked || hasSecuredKeys;
+  const machineLocked = dashboardChat || workspaceLocked || hasSecuredKeys;
   // onEnvironmentChange only retargets an unsent draft. machineLocked alone does not
   // rule out a started thread: one whose machine is offline never loads its
   // messages, so it would otherwise be offered a machine picker that does nothing.
@@ -2008,6 +2071,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const timelineEntries = isServerThread ? serverTimelineEntries : draftTimelineEntries;
   const readPromptHistory = createPromptHistoryReader({
+    directOnly: dashboardChat,
     threadRef: isServerThread ? routeThreadDetailRef : null,
     entries: timelineEntries,
     renderedRows: serverVisibleTurnItems,
@@ -2016,6 +2080,10 @@ export default function ChatView(props: ChatViewProps) {
     entry.kind === "message" ? [entry.message] : [],
   );
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
+  // Scroll, disclosure and find UI are per surface. Data requests still use the real thread.
+  const timelinePositionKey = dashboardChat
+    ? `dashboard:\0` + displayedTimelineKey
+    : displayedTimelineKey;
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
   const {
     worktreeSetup,
@@ -2042,14 +2110,16 @@ export default function ChatView(props: ChatViewProps) {
   const [dockedDraftHeroThreadKey, setDockedDraftHeroThreadKey] = useState<string | null>(null);
   const draftHeroDockRequested =
     activeThreadKey !== null && dockedDraftHeroThreadKey === activeThreadKey;
-  const isDraftHeroState = resolveDraftHeroState({
-    isLocalDraftThread,
-    hasTimelineEntries: draftTimelineEntries.length > 0,
-    isWorking,
-    draftHeroDockRequested,
-    backgroundSubmissionPending,
-    hasWorktreeSetupCard: worktreeSetup !== null,
-  });
+  const isDraftHeroState =
+    !dashboardChat &&
+    resolveDraftHeroState({
+      isLocalDraftThread,
+      hasTimelineEntries: draftTimelineEntries.length > 0,
+      isWorking,
+      draftHeroDockRequested,
+      backgroundSubmissionPending,
+      hasWorktreeSetupCard: worktreeSetup !== null,
+    });
   const {
     transitionGroupRef: draftHeroTransitionGroupRef,
     composerAnchorRef: draftHeroComposerAnchorRef,
@@ -2600,6 +2670,10 @@ export default function ChatView(props: ChatViewProps) {
       return AsyncResult.success(undefined);
     }
 
+    if (input.runtimeMode !== serverThread.runtimeMode)
+      return AsyncResult.fail(
+        new Error(gt`Permissions changed. Review the current mode before sending.`),
+      );
     let result: AtomCommandResult<void, unknown> = AsyncResult.success(undefined);
     const metadataUpdate = resolveThreadMetadataUpdateForNextTurn({
       currentModelSelection: serverThread.modelSelection,
@@ -2613,23 +2687,6 @@ export default function ChatView(props: ChatViewProps) {
           input: {
             threadId: input.threadId,
             ...metadataUpdate,
-          },
-        }),
-        () => undefined,
-      );
-      if (result._tag === "Failure") {
-        return result;
-      }
-    }
-
-    if (input.runtimeMode !== serverThread.runtimeMode) {
-      result = mapAtomCommandResult(
-        await setThreadRuntimeMode({
-          environmentId,
-          input: {
-            threadId: input.threadId,
-            runtimeMode: input.runtimeMode,
-            createdAt: input.createdAt,
           },
         }),
         () => undefined,
@@ -2673,7 +2730,7 @@ export default function ChatView(props: ChatViewProps) {
     legendListRef,
     loadOldestHistory: serverThreadHistory.hasMoreHistory ? loadOldestTimelineHistory : undefined,
     composerTimelineInset,
-    routeThreadKey,
+    routeThreadKey: dashboardChat ? timelinePositionKey : routeThreadKey,
     activeThreadKey,
     isServerThread,
     serverProjection,
@@ -3003,7 +3060,10 @@ export default function ChatView(props: ChatViewProps) {
     showBranchMismatchBanner,
     threadStatusLine,
     shortcuts: threadLifecycleShortcuts,
+    forceStop,
+    runStop,
   } = useThreadLifecycle({
+    restrictionAllowsForceStop: !restriction || isolatedRestriction,
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
@@ -3329,7 +3389,9 @@ export default function ChatView(props: ChatViewProps) {
       modelPickerOpen: composerRef.current?.isModelPickerOpen() ?? false,
       composerFocus:
         activeElement?.getAttribute("data-testid") === "composer-editor" &&
-        isInSideChatPane(activeElement) === embedded,
+        (embedded
+          ? workspaceLayoutElement?.contains(activeElement) === true
+          : !isInSideChatPane(activeElement)),
       draftThreadRoute: routeKind === "draft",
       turnRunning: phase === "running" || phase === "connecting",
       composerEmpty: composerShortcutEmpty({
@@ -3354,10 +3416,11 @@ export default function ChatView(props: ChatViewProps) {
     ? resolveProviderMentionSkillsForCwd(activeProviderStatus, gitCwd, retainedSkillMentions)
     : EMPTY_PROVIDER_SKILLS;
   const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
-  const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);
+  const findKey = dashboardChat ? timelinePositionKey : activeThreadKey;
+  const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled, findKey);
   const openThreadFindStable = useStableCallback((threadRef: ScopedThreadRef) => {
     if (threadFindEnabled && scopedThreadKey(threadRef) === activeThreadKey) {
-      openThreadFind(activeThreadKey);
+      openThreadFind(findKey ?? activeThreadKey);
     }
   });
 
@@ -3376,11 +3439,11 @@ export default function ChatView(props: ChatViewProps) {
     scriptKeybindings,
     getShortcutContext,
     threadFindActive: isThreadFindActive,
-    threadFindKey: threadFindEnabled ? activeThreadKey : null,
+    threadFindKey: threadFindEnabled ? findKey : null,
     composerRef,
     branchToolbarRef,
     closeThreadFind: () => {
-      if (activeThreadKey !== null) closeThreadFindIn(activeThreadKey);
+      if (findKey !== null) closeThreadFindIn(findKey);
       focusComposerStable();
     },
     commands: {
@@ -3405,7 +3468,7 @@ export default function ChatView(props: ChatViewProps) {
       "chat.find": () => {
         if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null)
           return false;
-        openThreadFind(activeThreadKey);
+        openThreadFind(findKey ?? activeThreadKey);
       },
       "composer.cycleHost": ({ event }) => {
         if (!canChangeEnvironment) return false;
@@ -3482,7 +3545,13 @@ export default function ChatView(props: ChatViewProps) {
     copyActiveThreadReferenceStable,
   ]);
 
-  usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
+  usePasteToFocusComposer(
+    activeThreadId,
+    composerRef,
+    embedded
+      ? (workspaceLayoutElement?.closest<HTMLElement>("[data-dashboard-composer]") ?? null)
+      : undefined,
+  );
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
@@ -3595,7 +3664,7 @@ export default function ChatView(props: ChatViewProps) {
 
   const {
     getModelDisabledReason,
-    handleRuntimeModeChangeStable,
+    handleRuntimeModeChangeStable: changeDraftMode,
     onEnvModeChangeStable,
     onProviderModelSelectStable,
     onStartFromOriginChange,
@@ -3619,6 +3688,60 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
+  const handleRuntimeModeChangeStable = useStableCallback((mode: RuntimeMode) => {
+    if (restriction && restriction.mode !== mode) {
+      toastManager.add({ type: "warning", title: gt`Wait for the pending restriction to finish.` });
+      return;
+    }
+    if (!isServerThread) return changeDraftMode(mode);
+    if (
+      !serverProjection ||
+      serverProjection.thread.runtimeMode !== runtimeMode ||
+      (isRuntimeModeAbove(mode, runtimeMode) &&
+        serverConfig?.environment.capabilities.permissionRevisions !== true) ||
+      activeEnvironment?.connection.phase !== "connected" ||
+      queuedRunEdit.isEditing
+    ) {
+      toastManager.add({
+        type: "warning",
+        title: gt`Open the connected thread on an updated host to change permissions.`,
+      });
+      return;
+    }
+    if (
+      mode === runtimeMode ||
+      !canOperateThread ||
+      activeEnvironment?.connection.phase !== "connected"
+    )
+      return;
+    cancelHeldComposerSend(routeThreadKey);
+    cancelHeldComposerSend(coordinatorActivityDraftId(routeThreadRef));
+    void requestThreadPermission(routeThreadKey, mode, async () => {
+      const result = await setThreadRuntimeMode({
+        environmentId,
+        input: {
+          threadId,
+          expectedRuntimeMode: serverProjection.thread.runtimeMode,
+          expectedPermissionRevision: serverProjection.thread.permissionRevision ?? 0,
+          runtimeMode: mode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+      if (result._tag !== "Success") {
+        toastManager.add({
+          type: "error",
+          title: gt`Permission change was not confirmed.`,
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+            gt`Check the connection and host policy before retrying.`,
+        });
+        return false;
+      }
+      useComposerDraftStore.getState().setRuntimeMode(routeThreadRef, null);
+      return true;
+    });
+    scheduleComposerFocusStable();
+  });
   const { onResume, isResuming } = useComposerResume({
     environmentId,
     routeThreadKey,
@@ -3640,6 +3763,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    coordinatorFirstSend,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -3730,7 +3854,20 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) => {
+    if (
+      restriction ||
+      (shareSettings && usePermissionChanges.getState().get(routeThreadKey)?.pending)
+    ) {
+      args[0]?.preventDefault();
+      toastManager.add({
+        type: "warning",
+        title: gt`Wait for the host to confirm the permission change.`,
+      });
+      return Promise.resolve();
+    }
+    return onSend(...args);
+  });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -3856,6 +3993,7 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread && activeThread ? (
       <>
         <QueuedRunsControl
+          directOnly={dashboardChat}
           ref={queuedRunsControlRef}
           canOperateThread={canOperateThread}
           steerShortcut={steerShortcut}
@@ -3961,16 +4099,18 @@ export default function ChatView(props: ChatViewProps) {
     ) : (
       <>
         {pendingHandoff}
-        <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
+        {!reducedTimeline && (
+          <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
+        )}
         {threadStatusLine}
-        {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
+        {!reducedTimeline && pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
             threadRef={scopeThreadRef(activeThread.environmentId, activeThread.id)}
             onImageExpand={onExpandTimelineImageStable}
             onFileOpen={openFileAttachmentStable}
           />
         ) : null}
-        {hasQueuedTurns ? queuedRunsControl : null}
+        {hasQueuedTurns && (!reducedTimeline || dashboardChat) ? queuedRunsControl : null}
         {missingWorkspace !== null && activeThreadRef !== null ? (
           <MissingWorkspaceWarning
             thread={activeThreadRef}
@@ -4238,6 +4378,7 @@ export default function ChatView(props: ChatViewProps) {
               providerInstanceId: activeProviderInstanceId,
               thread: activeThreadRef,
               enabled: threadFindEnabled,
+              findKey,
             }}
             store={chatCanvasStore}
             rightPanelOpen={rightPanelOpen}
@@ -4251,6 +4392,143 @@ export default function ChatView(props: ChatViewProps) {
             onDragLeave={workspaceFileDropHandlers.onDragLeave}
             onDrop={workspaceFileDropHandlers.onDrop}
           >
+            {(dashboardChat ||
+              parentPanel?.dashboardDetail ||
+              serverProjection?.thread.queueControl?.paused) &&
+              serverProjection &&
+              canOperateThread &&
+              serverConfig?.environment.capabilities.projectQueueControl && (
+                <div className="mx-4 flex items-center justify-end gap-2 text-xs text-muted-foreground">
+                  {serverProjection.thread.queueControl?.paused && (
+                    <span role="status">
+                      {activeRunningTurnId
+                        ? gt`Queue paused · Current run and goals may continue. Use Stop to interrupt.`
+                        : hasHeldQueuedRuns
+                          ? gt`Queue paused · Stopped messages also need a separate resume`
+                          : gt`Paused · New turns will wait`}
+                    </span>
+                  )}
+                  <QueueButtonSlot target={dashboardChat ? slots?.queue : null}>
+                    {" "}
+                    <button
+                      className="project-action inline-flex items-center gap-1.5 whitespace-nowrap text-xs"
+                      type="button"
+                      disabled={
+                        activeEnvironment?.connection.phase !== "connected" || !!restriction
+                      }
+                      onClick={async () => {
+                        const t = serverProjection.thread;
+                        const result = await updateThreadMetadata({
+                          environmentId,
+                          input: {
+                            threadId: t.id,
+                            queueControl: {
+                              paused: !t.queueControl?.paused,
+                              expectedRevision: t.queueControl?.revision ?? 0,
+                            },
+                          },
+                        });
+                        if (result._tag !== "Success")
+                          toastManager.add({
+                            type: "error",
+                            title: gt`Queue change unconfirmed. Check the latest state before retrying.`,
+                          });
+                      }}
+                    >
+                      {serverProjection.thread.queueControl?.paused ? (
+                        <PlayIcon className="size-3" />
+                      ) : (
+                        <PauseIcon className="size-3" />
+                      )}
+                      {serverProjection.thread.queueControl?.paused
+                        ? gt`Resume queue`
+                        : gt`Pause queue`}
+                    </button>
+                  </QueueButtonSlot>
+                </div>
+              )}
+            {operationalChat && <CoordinatorActivity group={group} onChange={setGroup} />}
+            {dashboardChat &&
+              slots?.activity &&
+              createPortal(
+                <>
+                  <CoordinatorPreview
+                    thread={routeThreadRef}
+                    items={serverProjection?.turnItems ?? []}
+                  />
+                  <CoordinatorDecisions
+                    requests={serverProjection?.runtimeRequests ?? []}
+                    items={serverProjection?.turnItems ?? []}
+                  />
+                  {shareSettings && (
+                    <PermissionHistory history={serverProjection?.thread.permissionHistory} />
+                  )}
+                </>,
+                slots.activity,
+              )}
+            {shareSettings && parentPanel?.dashboardDetail && (
+              <PermissionHistory history={serverProjection?.thread.permissionHistory} />
+            )}
+            {restriction && (
+              <div
+                role="status"
+                className="mx-4 mb-2 rounded-md border border-destructive/40 bg-muted px-3 py-2 text-xs"
+              >
+                <strong>{gt`Restricting permissions to ${{ mode: messages(runtimeModeConfig[restriction.mode].label) }}`}</strong>
+                <p className="mt-1">
+                  <T>
+                    New work is blocked. Existing operations may still be running under the previous
+                    permissions.
+                  </T>
+                </p>
+                <p>
+                  {activeEnvironment?.connection.phase !== "connected" ? (
+                    <T>Reconnect to verify that work has stopped.</T>
+                  ) : runStop?.state === "unresponsive" ? (
+                    <T>The provider has not confirmed the stop.</T>
+                  ) : (
+                    <T>
+                      Waiting for the host to confirm that the turn and background work have ended.
+                    </T>
+                  )}
+                </p>
+                {!isolatedRestriction && (
+                  <p>
+                    <T>Force stop is unavailable until the host can isolate this agent.</T>
+                  </p>
+                )}
+                {isolatedRestriction &&
+                  canOperateThread &&
+                  forceStop.canForceStop &&
+                  activeEnvironment?.connection.phase === "connected" &&
+                  activeLatestRun?.runId &&
+                  runStop?.state !== "unresponsive" && (
+                    <button
+                      type="button"
+                      className="mr-3 mt-1 font-medium underline"
+                      disabled={forceStop.stoppingThreadId !== null}
+                      onClick={() =>
+                        void forceStop.forceStopThread(activeThread.id, activeLatestRun.runId)
+                      }
+                    >
+                      <T>Force stop</T>
+                    </button>
+                  )}
+                {canOperateThread && (
+                  <button
+                    type="button"
+                    className="mt-1 font-medium underline"
+                    disabled={
+                      permissionChange?.pending ||
+                      activeEnvironment?.connection.phase !== "connected"
+                    }
+                    onClick={() => handleRuntimeModeChangeStable(restriction.mode)}
+                  >
+                    <T>Check again</T>
+                  </button>
+                )}
+              </div>
+            )}
             <ThreadFind stepRef={findStepRef} onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
@@ -4278,6 +4556,20 @@ export default function ChatView(props: ChatViewProps) {
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
+                  coordinator={
+                    dashboardChat || operationalChat
+                      ? {
+                          surface: dashboardChat ? "direct" : "activity",
+                          requests: serverProjection?.runtimeRequests ?? [],
+                          group: dashboardChat ? "all" : group,
+                          source: {
+                            threadId,
+                            runs: serverProjection?.runs ?? [],
+                            messages: serverProjection?.messages ?? [],
+                          },
+                        }
+                      : undefined
+                  }
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4351,20 +4643,21 @@ export default function ChatView(props: ChatViewProps) {
                     activeThreadShell?.latestRun ?? null,
                   )}
                   runningRunId={activeRunningTurnId}
-                  turnDiffSummaries={turnDiffSummaries}
+                  turnDiffSummaries={reducedTimeline ? [] : turnDiffSummaries}
                   activeThreadEnvironmentId={
                     displayedThreadRef?.environmentId ?? activeThread.environmentId
                   }
                   routeThreadKey={displayedTimelineKey}
                   displayThreadKey={displayedTimelineKey}
+                  positionKey={timelinePositionKey}
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   {...(canForkInView ? { onForkFromRun: onForkFromRunStable } : {})}
                   onOpenThread={onOpenRelatedThreadStable}
-                  subagentRequests={subagentRequests}
+                  subagentRequests={reducedTimeline ? undefined : subagentRequests}
                   parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
-                  supportsConversationRollback={supportsConversationRollback}
+                  supportsConversationRollback={!reducedTimeline && supportsConversationRollback}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}
                   availableRevertTurnCounts={availableRevertTurnCounts}
                   onRevertToTurnCount={onRevertTimelineTurnStable}
@@ -4591,7 +4884,11 @@ export default function ChatView(props: ChatViewProps) {
                                 compactThreadUnavailable={compactThreadUnavailable}
                                 compactDisabled={compactDisabled}
                                 resolvedTheme={resolvedTheme}
-                                settings={settings}
+                                settings={
+                                  dashboardChat || parentPanel?.dashboardDetail
+                                    ? { ...settings, followUpBehavior: "queue" }
+                                    : settings
+                                }
                                 keybindings={keybindings}
                                 getShortcutContext={getShortcutContextStable}
                                 terminalOpen={Boolean(terminalUiState.terminalOpen)}
@@ -4607,7 +4904,9 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 onComposerOverlayHeightChange={publishComposerOverlayHeightStable}
                                 permissionsShownInStrip={
-                                  showComposerContextStrip && !isServerThread
+                                  dashboardChat ||
+                                  parentPanel?.dashboardDetail === true ||
+                                  (showComposerContextStrip && !isServerThread)
                                 }
                                 promptRef={promptRef}
                                 composerImagesRef={composerImagesRef}
@@ -4667,6 +4966,27 @@ export default function ChatView(props: ChatViewProps) {
                             data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
                             className="relative z-0"
                           >
+                            {(dashboardChat || parentPanel?.dashboardDetail) &&
+                              canOperateThread &&
+                              shareSettings && (
+                                <>
+                                  {activeEnvironment?.connection.phase !== "connected" ? (
+                                    <span role="status" className="text-xs text-warning">
+                                      {gt`Last known permissions: ${{ mode: messages(runtimeModeConfig[runtimeMode].label) }}`}
+                                    </span>
+                                  ) : permissionChange?.pending ? (
+                                    <span role="status" className="text-xs text-muted-foreground">
+                                      <T>Saving permissions</T>
+                                    </span>
+                                  ) : null}
+                                  {composerModelSelectionExplicit &&
+                                    composerSelectedModelSelection && (
+                                      <span role="status" className="text-xs text-muted-foreground">
+                                        <T>Model pending</T>
+                                      </span>
+                                    )}
+                                </>
+                              )}
                             {showComposerContextStrip && (
                               <div className="pointer-events-auto">
                                 <BranchToolbar
@@ -5029,4 +5349,14 @@ function preventMiddleClickPasteOutsideEditable(event: ReactMouseEvent) {
 function PreviewSessionSync(props: { readonly threadRef: ScopedThreadRef }) {
   usePreviewSession(props.threadRef);
   return null;
+}
+
+function QueueButtonSlot({
+  target,
+  children,
+}: {
+  target: HTMLDivElement | null | undefined;
+  children: React.ReactNode;
+}) {
+  return target ? createPortal(children, target) : children;
 }

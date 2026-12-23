@@ -1,3 +1,7 @@
+import { importAssignment } from "../../importCoordinator";
+import { dashboardEnabledForClient } from "../../projectDashboard";
+import { useClientSettings } from "../../hooks/useSettings";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -24,6 +28,8 @@ import {
   AuthTerminalOperateScope,
   CommandId,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   isManagedDriverAllowed,
   ProviderDriverKind,
   ThreadId,
@@ -1169,6 +1175,34 @@ function ProjectsSection({
           </Button>
         ) : null}
       </div>
+      {projectImport.dashboard &&
+        canWrite &&
+        selected.map(
+          (candidate) =>
+            projectImport.canPrepare(candidate.environmentId) && (
+              <label key={candidate.key} className="flex items-start gap-3 py-2 text-xs">
+                <Checkbox
+                  checked={projectImport.prepare.has(candidate.key)}
+                  disabled={isImporting}
+                  onCheckedChange={(value) =>
+                    projectImport.setPrepare((prev) => {
+                      const next = new Set(prev);
+                      if (value === true) next.add(candidate.key);
+                      else next.delete(candidate.key);
+                      return next;
+                    })
+                  }
+                />
+                <span>
+                  {candidate.title} · {candidate.path} ·{" "}
+                  <T>
+                    Keep the orchestrator or prepare a new permanent Supervised thread. No prompt
+                    will be sent.
+                  </T>
+                </span>
+              </label>
+            ),
+        )}
       {reviewing && canWrite ? (
         // The negative margin lines the list's checkboxes up with the one above it.
         <fieldset className="-mx-1.5 mt-1 min-w-0" disabled={isImporting}>
@@ -1665,6 +1699,73 @@ function useProjectImport({
   const gt = useGT();
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const importThreads = useAtomCommand(agentSessionImport, { reportFailure: false });
+  const dashboard = useClientSettings(dashboardEnabledForClient);
+  const automatic = useClientSettings((s) => s.projectSummaryAutoRefresh ?? true);
+  const [prepare, setPrepare] = useState<ReadonlySet<string>>(new Set());
+  const managers = useEnvironmentsWithScope(scans, AuthSettingsWriteScope);
+  const readers = useEnvironmentsWithScope(scans, AuthOrchestrationReadScope);
+  const canPrepare = (id: EnvironmentId) => managers.has(id) && readers.has(id);
+  const readOwner = useAtomCommand(serverEnvironment.projectOwnershipRead, {
+    reportFailure: false,
+  });
+  const registerOwner = useAtomCommand(serverEnvironment.projectOwnershipChange, {
+    reportFailure: false,
+  });
+  const setupOwner = useAtomCommand(serverEnvironment.projectCoordinatorSetup, {
+    reportFailure: false,
+  });
+  async function prepareOwner(
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    current: () => boolean,
+  ) {
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+    if (!config?.environment.capabilities.projectCoordinator) return false;
+    const result = await readOwner({ environmentId, input: { projectId } });
+    if (result._tag !== "Success" || !current()) return false;
+    const choice = importAssignment(
+      result.value,
+      projectId,
+      environmentId,
+      config.settings.dashboardDirectory,
+      appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? [],
+    );
+    if (!choice || choice === "keep") return choice === "keep";
+    let state = result.value;
+    if (!state) {
+      const created = await registerOwner({
+        environmentId,
+        input: {
+          registry: environmentId,
+          projectId,
+          action: "initialize",
+          requestId: SecureRandom.uuidV4Unsafe(),
+          logicalId: null,
+          revision: 0,
+          destination: null,
+          directoryRevision: config.settings.dashboardDirectory?.revision ?? 0,
+        },
+      });
+      if (!current()) return false;
+      if (created._tag !== "Success") {
+        const check = await readOwner({ environmentId, input: { projectId } });
+        return check._tag === "Success" && check.value?.coordinator?.ready === true;
+      }
+      state = created.value;
+    }
+    const ready = await setupOwner({
+      environmentId,
+      input: {
+        ...choice,
+        registry: environmentId,
+        projectId,
+        logicalId: state.logicalId,
+        revision: state.revision,
+        automaticSummary: state.coordinator?.automaticSummary ?? automatic,
+      },
+    });
+    return ready._tag === "Success" && ready.value.coordinator?.ready === true;
+  }
   const importWarningRef = useRef("");
   // Per project, so a retry that skips finished projects still counts their threads.
   const importedThreadsRef = useRef(new Map<string, number>());
@@ -1786,8 +1887,41 @@ function useProjectImport({
         ? selection.filter((candidate) => importedProjects.has(candidate.key)).length
         : 0;
     let skippedThreadCount = 0;
+    let deferred = 0;
     const refreshEnvironments = new Set<EnvironmentId>();
     // Resolves false when the run stopped early: a newer run, an unmount, or lost access.
+    const prepareImported = async (candidate: ImportCandidate, projectId: ProjectId) => {
+      if (!dashboard || !prepare.has(candidate.key)) return;
+      const { environmentId } = candidate;
+      const current = () =>
+        importGeneration === importGenerationRef.current &&
+        hasAccess() &&
+        readEnvironmentScope(environmentId, AuthSettingsWriteScope) &&
+        readEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+      const duplicate =
+        candidate.git?.remoteKey &&
+        candidates.some(
+          (c) => c.key !== candidate.key && c.git?.remoteKey === candidate.git?.remoteKey,
+        );
+      const otherOwner = scans.some((scan) => {
+        if (scan.environmentId === environmentId) return false;
+        const config = appAtomRegistry.get(serverEnvironment.configValueAtom(scan.environmentId));
+        return (
+          !config ||
+          scan.data === null ||
+          config.settings.dashboardDirectory?.projects.some((p) =>
+            p.members.some((m) => m.environmentId === environmentId && m.projectId === projectId),
+          )
+        );
+      });
+      if (
+        !current() ||
+        duplicate ||
+        otherOwner ||
+        !(await prepareOwner(environmentId, projectId, current).catch(() => false))
+      )
+        deferred++;
+    };
     const importEach = async () => {
       for (const candidate of selection) {
         const { environmentId } = candidate;
@@ -1796,7 +1930,11 @@ function useProjectImport({
           stopForDeniedAccess();
           return false;
         }
-        if (importedProjects.has(candidate.key)) continue;
+        const existing = importedProjects.get(candidate.key);
+        if (existing) {
+          await prepareImported(candidate, existing.projectId);
+          continue;
+        }
         let projectId = resolveOnboardingProjectId(readProjects(), environmentId, candidate);
         if (projectId === null) {
           let attempt = projectAttempts.get(candidate.key);
@@ -1845,6 +1983,8 @@ function useProjectImport({
             (importedThreads.get(candidate.key) ?? 0) + threadImportResult.value.importedCount,
           );
           skippedThreadCount += threadImportResult.value.skippedCount;
+          await prepareImported(candidate, projectId);
+          if (importGeneration !== importGenerationRef.current) return false;
           if (threadImportResult.value.importedCount > 0) {
             projectsWithImportedHistoryRef.current.set(
               candidate.key,
@@ -1907,10 +2047,21 @@ function useProjectImport({
         importWarningRef.current = gt`Could not import thread history.`;
       }
     }
+    if (deferred)
+      importWarningRef.current = [
+        importWarningRef.current,
+        gt`Some orchestrators need setup. Open those dashboards to choose a provider or confirm ownership.`,
+      ]
+        .filter(Boolean)
+        .join(" ");
     finishAfterImport();
   };
 
   return {
+    dashboard,
+    canPrepare,
+    prepare,
+    setPrepare,
     canWrite,
     candidates,
     isNew,

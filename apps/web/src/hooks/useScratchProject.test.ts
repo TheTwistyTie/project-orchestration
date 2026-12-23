@@ -20,6 +20,7 @@ function actions(
   primary: EnvironmentId | null,
   localRoot: string | null,
   remoteRoot: string | null = "/remote/scratch",
+  preferred = "",
 ) {
   const environments = [
     scratchEnvironment(local, localRoot),
@@ -27,6 +28,7 @@ function actions(
     scratchEnvironment(other, "/other/scratch"),
   ];
   return createScratchProjectActions({
+    preferred,
     environments: () => environments,
     primaryEnvironmentId: () => primary,
     registry: AtomRegistry.make(),
@@ -39,4 +41,9 @@ describe("scratchEnvironmentId", () => {
     expect(actions(local, "/local/scratch").scratchEnvironmentId(remote)).toBe(local);
     expect(actions(local, "/local/scratch").scratchEnvironmentId(null)).toBe(local);
   });
+});
+
+it("honors explicit Quick routing without changing machines on failure", () => {
+  expect(actions(local, "/a", "/b", remote).scratchEnvironmentId(local)).toBe(remote);
+  expect(actions(local, "/a", null, remote).scratchEnvironmentId(local)).toBeNull();
 });

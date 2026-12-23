@@ -1,3 +1,5 @@
+import { useClientSettings } from "../hooks/useSettings";
+import { dashboardEnabledForClient } from "../projectDashboard";
 import { createFileRoute, redirect, useLocation, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
@@ -33,6 +35,7 @@ export const Route = createFileRoute("/welcome")({
 
 function WelcomeRouteView() {
   const navigate = useNavigate();
+  const dashboard = useClientSettings(dashboardEnabledForClient);
   const hash = useLocation({ select: (location) => location.hash });
   const { setup: setupInstanceId } = Route.useSearch();
   const reviewProjects = hash.startsWith("projects:");
@@ -78,7 +81,7 @@ function WelcomeRouteView() {
         }
         onDone={async (projectRef) => {
           setDismissed(true);
-          if (projectRef !== undefined) {
+          if (!dashboard && projectRef !== undefined) {
             await openNewThread(projectRef, { replace: true }).catch(() =>
               navigate({ to: "/", replace: true }),
             );

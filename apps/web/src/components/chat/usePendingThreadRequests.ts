@@ -1,3 +1,10 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  approvalAttempt,
+  useApprovalResponses,
+  respondOnce,
+  usePermissionChanges,
+} from "./threadPermissionChanges";
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -75,6 +82,7 @@ import { returnPreparingComposerImagesFromThread } from "./preparingComposerImag
 import { notifyIfDraftWorkPending } from "./pendingDraftWork";
 
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
+const NO_RESPONSES: RuntimeRequestId[] = [];
 const NO_PENDING_REQUESTS = { approvals: [], userInputs: [] } as const;
 const NO_PENDING_APPROVALS: ReturnType<typeof derivePendingApprovals> = [];
 const NO_PENDING_USER_INPUTS: ReturnType<typeof derivePendingUserInputs> = [];
@@ -326,7 +334,10 @@ export function usePendingThreadRequests(input: {
     typeof composerDraftTarget === "string"
       ? composerDraftTarget
       : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
-  const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
+  const responseKey = activeThreadId
+    ? scopedThreadKey(scopeThreadRef(environmentId, activeThreadId))
+    : "";
+  const respondingRequestIds = useApprovalResponses((s) => s.get(responseKey) ?? NO_RESPONSES);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     RuntimeRequestId[]
   >([]);
@@ -377,27 +388,38 @@ export function usePendingThreadRequests(input: {
     )
       return;
 
-    setRespondingRequestIds((existing) =>
-      existing.includes(requestId) ? existing : [...existing, requestId],
-    );
-    const result = await respondToThreadApproval({
-      environmentId,
-      input: {
-        threadId: activeThreadId,
-        requestId,
-        decision,
-        ...(feedback === undefined ? {} : { feedback }),
-      },
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
+    if (
+      (serverProjection?.thread.pendingRestriction ||
+        usePermissionChanges.getState().get(responseKey)?.pending) &&
+      decision !== "decline" &&
+      decision !== "cancel"
+    ) {
       setThreadError(
         activeThreadId,
-        thrownErrorMessage(error, m) ?? m(msg("Failed to submit approval decision.")),
+        m(msg("Wait for the host to confirm permissions before approving.")),
       );
+      return;
     }
-    setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
-    return result;
+    return respondOnce(responseKey, requestId, async () => {
+      const result = await respondToThreadApproval({
+        environmentId,
+        input: {
+          threadId: activeThreadId,
+          commandId: approvalAttempt(responseKey, requestId, decision, feedback),
+          requestId,
+          decision,
+          ...(feedback === undefined ? {} : { feedback }),
+        },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThreadId,
+          thrownErrorMessage(error, m) ?? m(msg("Failed to submit approval decision.")),
+        );
+      }
+      return result;
+    });
   };
   const onRespondToApprovalStable = useStableCallback(onRespondToApproval);
 

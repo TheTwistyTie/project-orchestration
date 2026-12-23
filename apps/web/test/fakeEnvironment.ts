@@ -117,7 +117,11 @@ const makeServerConfig = (
   ...decodeServerConfig({
     environment: {
       ...descriptor,
-      capabilities: { ...descriptor.capabilities, issues: supportsIssues },
+      capabilities: {
+        ...descriptor.capabilities,
+        permissionRevisions: true,
+        issues: supportsIssues,
+      },
     },
     auth,
     cwd: "/workspace/render",
@@ -239,6 +243,7 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  readonly settled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
@@ -247,6 +252,7 @@ export interface FakeThread {
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
+  readonly runtimeMode?: OrchestrationV2ThreadShell["runtimeMode"];
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
@@ -256,6 +262,9 @@ export interface FakeThread {
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly permissionRevision?: number;
+  readonly pendingRestriction?: OrchestrationV2ThreadProjection["thread"]["pendingRestriction"];
+  readonly permissionHistory?: OrchestrationV2ThreadProjection["thread"]["permissionHistory"];
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
 }
 
@@ -288,7 +297,7 @@ export function threadWithHistory(
 
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
 
-function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+export function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
@@ -297,7 +306,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
-    runtimeMode: "full-access",
+    runtimeMode: thread.runtimeMode ?? "full-access",
     interactionMode: "default",
     branch: "main",
     worktreePath: null,
@@ -328,8 +337,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdAt: AT,
     updatedAt: AT,
     archivedAt: null,
-    settledOverride: thread.olderSettled ? "settled" : null,
-    settledAt: thread.olderSettled ? AT : null,
+    settledOverride: thread.olderSettled || thread.settled ? "settled" : null,
+    settledAt: thread.olderSettled || thread.settled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
@@ -355,6 +364,9 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       providerInstanceId: shell.providerInstanceId,
       modelSelection: shell.modelSelection,
       runtimeMode: shell.runtimeMode,
+      permissionRevision: thread.permissionRevision ?? 0,
+      ...(thread.pendingRestriction ? { pendingRestriction: thread.pendingRestriction } : {}),
+      ...(thread.permissionHistory ? { permissionHistory: thread.permissionHistory } : {}),
       interactionMode: shell.interactionMode,
       branch: shell.branch,
       worktreePath: shell.worktreePath,
@@ -459,11 +471,48 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
 
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
-  // later command on its thread. Accepted commands' events never arrive.
+  // later command on its thread. Forks and settings also update the simulated shell.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
+        if (
+          (command.type === "thread.runtime-mode.set" ||
+            command.type === "thread.model-selection.set") &&
+          shellSubscriber
+        ) {
+          const current = threads.find((t) => t.id === command.threadId);
+          if (current) {
+            const changed =
+              command.type === "thread.runtime-mode.set"
+                ? {
+                    ...current,
+                    runtimeMode: command.runtimeMode,
+                    permissionRevision: (current.permissionRevision ?? 0) + 1,
+                  }
+                : { ...current, modelSelection: command.modelSelection };
+            threads = threads.map((t) => (t === current ? changed : t));
+            sequence += 1;
+            const detail = threadSubscribers.get(changed.id);
+            if (detail)
+              Effect.runSync(
+                Queue.offerAll(detail, [
+                  {
+                    kind: "snapshot",
+                    snapshotSequence: sequence,
+                    projection: projectionOf(changed),
+                  },
+                  { kind: "synchronized" },
+                ]),
+              );
+            return Queue.offer(shellSubscriber, {
+              kind: "thread.updated",
+              sequence,
+              location: "active",
+              thread: shellOf(changed),
+            }).pipe(Effect.as({ sequence }));
+          }
+        }
         if (command.type !== "thread.fork" || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
         const fork: FakeThread = {
@@ -605,6 +654,7 @@ const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
 export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
+    readonly projectDashboard?: boolean;
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
@@ -625,6 +675,31 @@ export function installFakeEnvironment(
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
+  if (options?.projectDashboard) {
+    const environment = baseServerConfig.environment;
+    baseServerConfig = {
+      ...baseServerConfig,
+      threadFind: true,
+      environment: {
+        ...environment,
+        capabilities: {
+          ...environment.capabilities,
+          projectDashboard: true,
+          projectCoordinator: true,
+          projectQueueControl: true,
+          projectTopics: true,
+          projectJournal: true,
+          projectExchanges: true,
+          projectPlanning: true,
+          projectQueue: true,
+          projectSafety: true,
+          projectDecisions: true,
+          projectQuestions: true,
+          projectPermissions: true,
+        },
+      },
+    };
+  }
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
@@ -687,6 +762,24 @@ export async function rejectPendingCommand(message: string): Promise<void> {
 }
 
 /** Commands the app dispatched to the environment, oldest first. */
+export async function publishRuntimeMode(
+  threadId: ThreadId,
+  mode: OrchestrationV2ThreadShell["runtimeMode"],
+) {
+  const current = threads.find((t) => t.id === threadId);
+  if (!current || !shellSubscriber) throw new Error("Missing thread subscription");
+  const changed = { ...current, runtimeMode: mode };
+  threads = threads.map((t) => (t === current ? changed : t));
+  await Effect.runPromise(
+    Queue.offer(shellSubscriber, {
+      kind: "thread.updated",
+      sequence: ++sequence,
+      location: "active",
+      thread: shellOf(changed),
+    }),
+  );
+}
+
 export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;
 }

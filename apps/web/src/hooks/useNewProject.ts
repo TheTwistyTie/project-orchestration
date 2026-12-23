@@ -1,3 +1,7 @@
+import { useClientSettings } from "./useSettings";
+import { dashboardEnabledForClient } from "../projectDashboard";
+import { serverEnvironment } from "../state/server";
+import { readEnvironment } from "../state/environments";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   getNewProjectRepository,
@@ -26,6 +30,10 @@ function errorMessage(error: unknown, m: M): string {
 
 export function useNewProject() {
   const m = useMessages();
+  const enabled = useClientSettings(dashboardEnabledForClient);
+  const initialize = useAtomCommand(serverEnvironment.projectOwnershipChange, {
+    reportFailure: false,
+  });
   const createNew = useAtomCommand(projectEnvironment.createNew, { reportFailure: false });
   const publishRepository = useAtomCommand(sourceControlEnvironment.publishRepository, {
     reportFailure: false,
@@ -136,6 +144,32 @@ export function useNewProject() {
       return null;
     });
     if (project === null) return true;
+    if (
+      enabled &&
+      readEnvironment(input.environmentId)?.serverConfig?.environment.capabilities
+        .independentOrchestration
+    ) {
+      const initialized = await initialize({
+        environmentId: input.environmentId,
+        input: {
+          action: "initialize",
+          registry: input.environmentId,
+          projectId,
+          requestId: `initialize:${projectId}`,
+          logicalId: null,
+          revision: 0,
+          directoryRevision: 0,
+          destination: null,
+        },
+      });
+      if (initialized._tag === "Failure")
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Project created. Check registration in Manage devices.")),
+          }),
+        );
+    }
     await openProject(projectRef, project).catch((error: unknown) => {
       toastManager.add(
         stackedThreadToast({

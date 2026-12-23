@@ -1,3 +1,5 @@
+import { ActivityDecisions, decisionLabel } from "./CoordinatorActivity";
+import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
@@ -450,13 +452,24 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const questionHeading = workEntry.questionAnswer
     ? getQuestionTextPreview(workEntry.questionAnswer)
     : "";
+  const decisions = use(ActivityDecisions);
+  const item = workEntry.projectedItem?.item;
+  const request = item?.type === "approval_request" ? decisions?.get(item.requestId) : undefined;
+  const activityText =
+    decisions &&
+    item?.type === "file_change" &&
+    (item.status === "failed" || item.status === "cancelled")
+      ? gt`File change unsuccessful · ${formatWorkspaceRelativePath(item.fileName, workspaceRoot)}`
+      : request && item?.type === "approval_request"
+        ? [decisionLabel(request, gt), item.prompt].filter(Boolean).join(" · ")
+        : null;
   const previewText =
-    isReasoning && expanded
+    activityText ??
+    (isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
         ? gt`Thinking`
         : gt`Thought`
-      : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m));
-  const item = workEntry.projectedItem?.item;
+      : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot, m)));
   const labelOnly = item !== undefined && inspectorRepeatsLabel(item, previewText);
   // An opened edit row wraps a cut-off file name, since its panel no longer repeats the path.
   const opensFileName = expanded && item?.type === "file_change";

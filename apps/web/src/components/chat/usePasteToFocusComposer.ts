@@ -8,22 +8,34 @@ import { isInSideChatPane } from "../../lib/sideChatPane";
 import { isPreviewFocused } from "../../lib/previewFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { ThreadId } from "@t3tools/contracts";
-import type { ComposerHandleRef } from "../../composerHandleContext";
+import type { ChatComposerHandle } from "./ChatComposer";
 /**
  * Paste-to-focus: the resting composer blurs on a click into the timeline, so a paste that
  * follows has no editable target and would be dropped. This sends it to the composer instead.
  */
 export function usePasteToFocusComposer(
   activeThreadId: ThreadId | null,
-  composerRef: ComposerHandleRef,
+  composerRef: React.RefObject<Pick<
+    ChatComposerHandle,
+    "isModelPickerOpen" | "pasteTextAtEnd"
+  > | null>,
+  dashboardPane?: HTMLElement | null,
 ) {
   const pasteAsTextShortcutUntilRef = useRef(0);
   const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window keydown and paste capture listeners that route stray pastes into the composer
   useEffect(() => {
-    if (!activeThreadId) return;
+    if (!activeThreadId || dashboardPane === null) return;
+    const owns = (target: EventTarget | null) =>
+      dashboardPane === undefined
+        ? !isInSideChatPane(target)
+        : target instanceof Element &&
+          target.closest("[data-dashboard-composer]") === dashboardPane &&
+          !dashboardPane.closest("[inert]") &&
+          dashboardPane.checkVisibility({ visibilityProperty: true });
     const keyHandler = (event: KeyboardEvent) => {
       if (
+        owns(event.target) &&
         shouldRedirectInputToComposer(event) &&
         isPasteAsTextShortcut(event, isMacPlatform(navigator.platform))
       ) {
@@ -34,7 +46,7 @@ export function usePasteToFocusComposer(
       // Consumed by any paste, routed or not, so it cannot leak into the next one.
       const bypassAutoAttachment = Date.now() <= pasteAsTextShortcutUntilRef.current;
       pasteAsTextShortcutUntilRef.current = 0;
-      if (isCommandPaletteOpen(view) || isInSideChatPane(event.target)) return;
+      if (isCommandPaletteOpen(view) || !owns(event.target)) return;
       if (getTerminalFocusOwner(view.document) !== null || isPreviewFocused(view.document)) return;
       if (composerRef.current?.isModelPickerOpen()) return;
       const clipboardData = event.clipboardData;
@@ -55,5 +67,5 @@ export function usePasteToFocusComposer(
       view.removeEventListener("keydown", keyHandler, true);
       view.removeEventListener("paste", handler, true);
     };
-  }, [activeThreadId, composerRef, view]);
+  }, [activeThreadId, composerRef, view, dashboardPane]);
 }

@@ -91,7 +91,13 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { type AnyRouter, type HistoryState, useMatches, useRouter } from "@tanstack/react-router";
+import {
+  type AnyRouter,
+  type HistoryState,
+  useMatches,
+  useParams,
+  useRouter,
+} from "@tanstack/react-router";
 
 import {
   isAtomCommandInterrupted,
@@ -271,6 +277,10 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { UnifiedSearch, type SearchControls } from "./sidebar/UnifiedSearch";
+import { ProjectNavigation } from "./sidebar/ProjectNavigation";
+import { dashboardEnabledForClient, supportsDashboard } from "../projectDashboard";
+import { useServerConfigs } from "../state/entities";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   composerDraftHasUserContent,
@@ -1346,17 +1356,51 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         )
       : undefined;
-  const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
-    ...(scopedProjectGroups.length === 0
-      ? {}
-      : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
-    ...(searchEnvironmentLabels === undefined
-      ? {}
-      : { environmentLabels: searchEnvironmentLabels }),
-  });
+  const dashboardEnabled = useClientSettings(dashboardEnabledForClient);
+  const unifiedRef = useRef<SearchControls>(null);
+  const threadSearch = useThreadSearch(
+    connectedEnvironmentIds,
+    dashboardEnabled ? "" : threadSearchQuery,
+    {
+      ...(scopedProjectGroups.length === 0
+        ? {}
+        : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
+      ...(searchEnvironmentLabels === undefined
+        ? {}
+        : { environmentLabels: searchEnvironmentLabels }),
+    },
+  );
   const routeDraftIdForRows = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
   const draftTerminalLabels = useDraftTerminalLabels();
 
+  const dashboardConfigs = useServerConfigs();
+  const current = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
+  const currentMember = (m: SidebarProjectSnapshot["memberProjects"][number]) =>
+    m.environmentId === current?.environmentId && m.id === current.projectId;
+  const dashboardMember = (group: SidebarProjectSnapshot) => {
+    const active = group.memberProjects.find(currentMember);
+    const supported = (m: SidebarProjectSnapshot["memberProjects"][number]) =>
+      supportsDashboard(
+        m,
+        dashboardConfigs.get(m.environmentId)?.environment.capabilities.projectDashboard,
+      );
+    return active ? (supported(active) ? active : undefined) : group.memberProjects.find(supported);
+  };
+
+  const projectFirst =
+    dashboardEnabled &&
+    !isSearchingThreads &&
+    !showRecentSearches &&
+    (scopeGroups.length === 0 || scopeGroups.some(dashboardMember));
+  const openDashboard = (group: SidebarProjectSnapshot) => {
+    const member = dashboardMember(group);
+    if (!member) return;
+    if (isMobile) setOpenMobile(false);
+    void router.navigate({
+      to: "/dashboard/$environmentId/$projectId",
+      params: { environmentId: member.environmentId, projectId: member.id },
+    });
+  };
   const openProjectSettings = useStableCallback(
     (projectGroup: SidebarProjectSnapshot, projectRef?: ScopedProjectRef) => {
       if (isMobile) {
@@ -3697,7 +3741,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     scopeGroups.length,
     projectGroups.length,
   );
+  const dashboardParams = useParams({
+    from: "/_chat/dashboard/$environmentId/$projectId",
+    shouldThrow: false,
+  });
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
+    if (dashboardEnabled && dashboardParams && !event?.shiftKey) {
+      const member = scopeGroups
+        .flatMap((group) => group.memberProjects)
+        .find(
+          (m) =>
+            m.environmentId === dashboardParams.environmentId &&
+            m.id === dashboardParams.projectId &&
+            supportsDashboard(
+              m,
+              dashboardConfigs.get(m.environmentId)?.environment.capabilities.projectDashboard,
+            ),
+        );
+      if (member) {
+        if (isMobile) setOpenMobile(false);
+        void handleNewThread(scopeProjectRef(member.environmentId, member.id));
+        return;
+      }
+    }
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       scopedProjectGroups:
@@ -3780,6 +3846,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   keybindings={keybindings}
                   onSetProjectScopeKeys={setProjectScopeKeys}
                   onToggleProjectScopeKey={toggleProjectScopeKey}
+                  onOpenDashboard={dashboardEnabled ? openDashboard : undefined}
                   onOpenProjectSettings={openProjectSettings}
                   onOpenAddProject={openAddProjectCommandPalette}
                 />
@@ -3793,17 +3860,47 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchQuery={threadSearchQuery}
               onSearchQueryChange={changeThreadSearch}
               onSearchFocus={() => setSearchFocused(true)}
-              onSearchKeyDown={handleThreadSearchKeyDown}
+              unified={dashboardEnabled}
+              onSearchKeyDown={(e) => {
+                if (dashboardEnabled && isSearchingThreads && unifiedRef.current?.handle(e)) return;
+                handleThreadSearchKeyDown(e);
+              }}
               isSearching={isSearchingThreads}
               searchResultCount={searchResultKeys.length}
-              activeSearchResultIndex={activeSearchResultIndex}
+              activeSearchResultIndex={
+                dashboardEnabled && isSearchingThreads ? -1 : activeSearchResultIndex
+              }
               onClearSearch={clearThreadSearch}
             />
           </SidebarGroup>
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {showRecentSearches ? (
+          {projectFirst ? (
+            <ProjectNavigation
+              groups={scopeGroups}
+              threads={threads}
+              labels={environmentLabelById}
+              excluded={excludedEnvironmentIds}
+              changeFilter={changeEnvironmentFilter}
+              onProject={(group) => {
+                if (dashboardMember(group)) openDashboard(group);
+                else {
+                  changeThreadSearch(group.displayName);
+                }
+              }}
+              onSettings={openProjectSettings}
+              onAdd={openAddProjectCommandPalette}
+              canPin={canPinProject}
+              onPin={(group) => setProjectGroupPinned(group, !group.pinned)}
+              onThread={(ref) => void navigateToThread(ref)}
+
+              onLab={() => {
+                if (isMobile) setOpenMobile(false);
+                void router.navigate({ to: "/project-lab" });
+              }}
+            />
+          ) : showRecentSearches ? (
             <>
               <ul
                 id="sidebar-thread-search-results"
@@ -3878,7 +3975,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </div>
             </>
           ) : null}
-          {isSearchingThreads ? (
+          {isSearchingThreads && dashboardEnabled ? (
+            <UnifiedSearch
+              controls={unifiedRef}
+              query={threadSearchQuery}
+              groups={projectGroups}
+              threads={threads}
+              labels={environmentLabelById}
+              ids={connectedEnvironmentIds}
+              openProject={(g) => {
+                if (dashboardMember(g)) openDashboard(g);
+                else openProjectSettings(g);
+              }}
+              openThread={(ref) => void navigateToThread(ref)}
+            />
+          ) : isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
                 sensors={dndSensors}
@@ -3964,7 +4075,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {showEmptyState && !projectFirst ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -4017,7 +4128,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               )}
             </div>
           ) : null}
-          {showThreadList ? (
+          {showThreadList && !projectFirst ? (
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}

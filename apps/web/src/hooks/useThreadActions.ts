@@ -1,3 +1,4 @@
+import { dashboardEnabledForClient } from "../projectDashboard";
 import {
   markedTextEnglish,
   type MarkedText,
@@ -432,6 +433,7 @@ export function useThreadActions() {
   const clearTerminalUiState = useTerminalUiStateStore((state) => state.clearTerminalUiState);
   const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
   const router = useRouter();
+  const projectFirst = useClientSettings(dashboardEnabledForClient);
   const handleNewThread = useNewThreadHandler();
 
   const resolveThreadTarget = (target: ScopedThreadRef) => {
@@ -524,7 +526,11 @@ export function useThreadActions() {
 
     if (shouldNavigateToDraft && !navigatedDuringArchive) {
       const navigationResult = await settlePromise(() =>
-        handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId)),
+        projectFirst
+          ? router.navigate({ to: "/", replace: true })
+          : handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId)).then(
+              () => undefined,
+            ),
       );
       if (navigationResult._tag === "Failure") {
         return navigationResult;

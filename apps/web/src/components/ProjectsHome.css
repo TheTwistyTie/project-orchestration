@@ -1,0 +1,93 @@
+.project-mosaic {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+  align-items: stretch;
+  container-type: inline-size;
+}
+.project-tile {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+  text-align: left;
+  transition:
+    border-color 0.16s,
+    background 0.16s;
+}
+.project-tile:has(a:hover),
+button.project-tile:hover,
+.project-tile:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 40%, transparent);
+  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+}
+.project-cover {
+  --color-tile-sun: #fff9cb;
+  --color-tile-skyline: #69c8d9;
+  --color-tile-far: #2a94b1;
+  --color-tile-mid: #186487;
+  --color-tile-near: #0a395b;
+  --color-tile-forest: #09213e;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 8rem;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 66% 78%, #fdedab, transparent 34%),
+    linear-gradient(165deg, #3157c0, #63daf1 70%, #b2faee);
+  color: white;
+}
+.project-cover svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.project-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #08122942, transparent 60%);
+}
+.project-mosaic.empty-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+}
+.empty-grid .project-cover {
+  height: clamp(9rem, 17vw, 14rem);
+}
+.project-tile-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 1rem 1.15rem;
+  min-width: 0;
+}
+.project-tile-content + .project-tile-content {
+  border-top: 1px solid var(--border);
+}
+.project-tile-content:focus-visible {
+  outline-offset: -4px;
+}
+.project-tile button,
+.project-tile select,
+button.project-tile {
+  cursor: pointer;
+}
+.project-tile .tile-name {
+  font-size: 1.05rem;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.project-mosaic.compact:not(.empty-grid) {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem;
+}
+.project-mosaic.compact .project-cover {
+  max-height: 5rem;
+}

@@ -37,7 +37,11 @@ vi.mock(import("../../state/threads"), async (original) => {
 });
 
 import { render } from "../../../test/render";
-import { queuedRunEditDraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  coordinatorActivityDraftId,
+  queuedRunEditDraftId,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { useComposerSelection } from "./useComposerSelection";
 
@@ -206,4 +210,33 @@ it("keeps a started thread's hidden model when its checked row is picked again",
   for (const [call] of setModelSelection.mock.calls) {
     expect(call).not.toMatchObject({ input: { modelSelection: { model: "gpt-6-astra" } } });
   }
+});
+
+it("saves the activity model to the host without replacing either draft", async () => {
+  const { setModelSelection } = setup();
+  setModelSelection.mockResolvedValue(AsyncResult.success(undefined));
+  const thread = cursorThread("project-coordinator:picker");
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  const ref = scopeThreadRef(environmentId, thread.id);
+  const activity = coordinatorActivityDraftId(ref);
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(ref, "direct");
+  store.setPrompt(activity, "details");
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker thread={thread} runtime={null} model="auto-smart" draftTarget={activity} />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  await vi.waitFor(() =>
+    expect(setModelSelection).toHaveBeenCalledWith({
+      environmentId,
+      input: {
+        threadId: thread.id,
+        modelSelection: expect.objectContaining({ instanceId: cursor, model: "auto-smart" }),
+      },
+    }),
+  );
+  expect(store.getComposerDraft(ref)?.prompt).toBe("direct");
+  expect(store.getComposerDraft(activity)?.prompt).toBe("details");
 });

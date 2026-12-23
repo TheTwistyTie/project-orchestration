@@ -231,9 +231,13 @@ export function retainThreadFindForRoute(route: {
 }
 
 /** Whether find is open in `thread`, as long as find is available there. */
-export function useThreadFindOpen(thread: ScopedThreadRef | null, enabled: boolean): boolean {
+export function useThreadFindOpen(
+  thread: ScopedThreadRef | null,
+  enabled: boolean,
+  findKey?: string | null,
+): boolean {
   const openThreadKey = useStore(threadFindStoreOf(useOwnerWindow()), (state) => state.threadKey);
-  return enabled && thread !== null && openThreadKey === scopedThreadKey(thread);
+  return enabled && thread !== null && openThreadKey === (findKey ?? scopedThreadKey(thread));
 }
 
 /**

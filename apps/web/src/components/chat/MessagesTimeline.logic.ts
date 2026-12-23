@@ -1966,6 +1966,7 @@ export function deriveMessagesTimelineRows(
     availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
+    filteredActivity?: boolean;
     revealedMessageId?: MessageId | null;
   },
   resolve: MessageResolver = mSource,
@@ -2035,8 +2036,9 @@ export function deriveMessagesTimelineRows(
     input.latestRun ?? null,
     activeVisualResponseRunIds,
   );
+  // A filtered subset cannot represent the full duration of a run.
   const turnGroups =
-    input.toolCallVisibility === "zen"
+    input.filteredActivity || input.toolCallVisibility === "zen"
       ? null
       : groupTimelineEntriesByTurn(timelineEntries, undefined, separateWakeRunIds);
   const foldsByAnchorEntryId =

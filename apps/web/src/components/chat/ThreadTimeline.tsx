@@ -1,3 +1,11 @@
+import { ActivityDecisions } from "./CoordinatorActivity";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts";
+import {
+  directConversationRows,
+  operationalRows,
+  type ConversationSource,
+  type ActivityGroup,
+} from "../../projectConversation";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
@@ -18,6 +26,7 @@ import { MessagesTimeline } from "./MessagesTimeline";
  * assistant text reaches only its own row, through useAssistantMessageText.
  */
 export function ThreadTimeline({
+  coordinator,
   threadDetailRef,
   entriesInput,
   draftEntries,
@@ -26,6 +35,14 @@ export function ThreadTimeline({
   detailLoading,
   ...timelineProps
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
+  coordinator?:
+    | {
+        surface: "direct" | "activity";
+        source: ConversationSource;
+        group: ActivityGroup;
+        requests: readonly OrchestrationV2RuntimeRequest[];
+      }
+    | undefined;
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
   threadDetailRef: ScopedThreadRef | null;
   entriesInput: Omit<TimelineEntriesInput, "visibleTurnItems">;
@@ -35,31 +52,63 @@ export function ThreadTimeline({
   syncing: boolean;
   detailLoading: boolean;
 }) {
-  const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
-  const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
+  const raw = useTimelineVisibleTurnItems(threadDetailRef);
+  const visibleTurnItems =
+    coordinator?.surface === "direct"
+      ? directConversationRows(raw, coordinator.source)
+      : coordinator
+        ? operationalRows(raw, coordinator.group)
+        : raw;
+  const filtered = coordinator !== undefined;
+  const cacheKey = filtered ? null : activeThreadKey;
+  const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(cacheKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
     {
       ...entriesInput,
+      ...(filtered
+        ? {
+            anchoredMessages: [],
+            ...(coordinator.group !== "all" ? { optimisticMessages: [] } : {}),
+          }
+        : {}),
       visibleTurnItems,
     },
     remembered,
   );
   const entries = draftEntries ?? serverEntries;
-  const displayedEntries = resolveThreadSwitchTimeline({
-    loading: entries.length === 0 && syncing,
-    activeThreadKey,
-    nextEntries: entries,
-    rememberedForActive: remembered,
-  });
+  const displayedEntries = filtered
+    ? entries
+    : resolveThreadSwitchTimeline({
+        loading: entries.length === 0 && syncing,
+        activeThreadKey,
+        nextEntries: entries,
+        rememberedForActive: remembered,
+      });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stores the committed ready timeline in the module-level cache used during thread switches
   useLayoutEffect(() => {
-    if (detailLoading || entries.length === 0 || timelineHasEphemeralPreviewUrls(entries)) {
+    if (
+      filtered ||
+      detailLoading ||
+      entries.length === 0 ||
+      timelineHasEphemeralPreviewUrls(entries)
+    ) {
       return;
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
-  }, [activeThreadKey, detailLoading, entries]);
+  }, [activeThreadKey, detailLoading, entries, filtered]);
+  const decisions =
+    coordinator?.surface === "activity"
+      ? new Map(coordinator.requests.map((request) => [request.id, request]))
+      : null;
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+    <ActivityDecisions value={decisions}>
+      <MessagesTimeline
+        {...timelineProps}
+        filteredActivity={coordinator?.surface === "activity" && coordinator.group !== "all"}
+        syncing={syncing}
+        timelineEntries={displayedEntries}
+      />
+    </ActivityDecisions>
   );
 }

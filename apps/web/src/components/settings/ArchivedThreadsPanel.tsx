@@ -1,3 +1,4 @@
+import { useSearch } from "@tanstack/react-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -107,6 +108,8 @@ export function ArchivedThreadsPanel() {
   const pendingActionsRef = useRef(new Set<string>());
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const { archiveKey } = useSearch({ strict: false });
+  const [target, setTarget] = useState(archiveKey);
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const {
     snapshots: archivedSnapshots,
@@ -149,6 +152,8 @@ export function ArchivedThreadsPanel() {
     );
     const threads = archivedSnapshots.flatMap(({ environmentId, snapshot }) =>
       snapshot.threads.flatMap((thread) => {
+        if (target && target !== scopedThreadKey(scopeThreadRef(environmentId, thread.id)))
+          return [];
         const project = projectsByEnvironmentAndId.get(`${environmentId}:${thread.projectId}`);
         if (!project) return [];
         return [
@@ -388,6 +393,15 @@ export function ArchivedThreadsPanel() {
   const empty = archivedGroups.length === 0 && !isLoadingArchive && !archiveError;
   return (
     <SettingsPageContainer className={empty ? "min-h-full" : ""}>
+      {target && (
+        <button
+          type="button"
+          className="rounded-md border px-3 py-1 text-xs"
+          onClick={() => setTarget(undefined)}
+        >
+          <T>Show all archived threads</T>
+        </button>
+      )}
       {empty ? (
         <SettingsSection
           id={searchableSetting("archive").id}

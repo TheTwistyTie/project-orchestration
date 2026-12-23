@@ -1,3 +1,4 @@
+import { switchDashboardComposer } from "../dashboardInput";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
@@ -183,7 +184,7 @@ function registerWorkspaceFocusCommands(router: AnyRouter): () => void {
     // Inside a dialog the move is refused, but the key is still consumed.
     event.preventDefault();
     event.stopPropagation();
-    moveWorkspaceFocus(direction);
+    if (!switchDashboardComposer(document.activeElement)) moveWorkspaceFocus(direction);
   };
   const disposers = [
     registerCommands(

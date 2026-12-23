@@ -36,6 +36,7 @@ const EMPTY_SKILLS: readonly InlineSkill[] = [];
 
 export function useThreadFind({
   thread,
+  findKey,
   enabled,
   progressive = false,
   serverSkills = false,
@@ -43,6 +44,7 @@ export function useThreadFind({
   skills = EMPTY_SKILLS,
 }: {
   thread: ScopedThreadRef | null;
+  findKey?: string | null;
   enabled: boolean;
   progressive?: boolean;
   serverSkills?: boolean;
@@ -52,8 +54,8 @@ export function useThreadFind({
   const skillsKey = serverSkills
     ? skills.map(({ name, displayName }) => `${name}\0${displayName ?? ""}`).join("\n")
     : "";
-  const threadKey = thread ? scopedThreadKey(thread) : null;
-  const isOpen = useThreadFindOpen(thread, enabled);
+  const threadKey = thread ? (findKey ?? scopedThreadKey(thread)) : null;
+  const isOpen = useThreadFindOpen(thread, enabled, threadKey);
   const store = threadFindStoreOf(useOwnerWindow());
   const stored = useStore(store);
   const state = isOpen ? stored : CLOSED_THREAD_FIND;

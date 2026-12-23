@@ -1,3 +1,6 @@
+import { CommandId, MessageId } from "@t3tools/contracts";
+import { clientProfileId } from "../../lib/clientProfileId";
+import { submissionAttempt } from "../../projectCoordinatorDelivery";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -60,6 +63,7 @@ import { type SetStateAction, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -237,7 +241,12 @@ type DraftEnvironmentRouting = ReturnType<typeof useDraftEnvironmentRouting>;
 type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
+export type CoordinatorFirstSend = (
+  turn: Parameters<typeof startComposerTurn.run>[1]["input"],
+  draftFingerprint?: string,
+) => Promise<void>;
 interface ComposerSendInput {
+  readonly coordinatorFirstSend?: CoordinatorFirstSend | undefined;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -426,6 +435,9 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
+  const confirmSubmission = useAtomCommand(threadEnvironment.confirmSideChatTurn, {
+    reportFailure: false,
+  });
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
@@ -836,6 +848,10 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const multipleModelSelections = sendCtx.multipleModelSelections;
+    if (input.coordinatorFirstSend && multipleModelSelections !== null) {
+      setThreadError(activeThread.id, m(msg("Choose one model for the project orchestrator.")));
+      return;
+    }
     const approvalFeedbackTarget = pendingApprovalsRef.current.find(
       (approval) =>
         approval.supportsFeedback && approval.requestId === sendCtx.shownPendingApprovalIds[0],
@@ -1220,7 +1236,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
-    const messageIdForSend = newMessageId();
+
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
@@ -1236,6 +1252,25 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
 
+    const attempt = submissionAttempt(
+      composerTargetKey(composerDraftTarget),
+      [
+        environmentId,
+        threadIdForSend,
+        outgoingMessageText,
+        outgoingMessageContext,
+        composerAttachmentsSnapshot.map((a) => a.id),
+        ctxSelectedModelSelection,
+        runtimeMode,
+        turnDispatchMode,
+        submissionIntent,
+        baseBranchForWorktree,
+        activeThread.worktreePath,
+      ],
+      newMessageId(),
+      { environmentId, threadId: threadIdForSend },
+    );
+    const messageIdForSend = MessageId.make(attempt.id);
     const readLiveAttachmentCapabilities = () =>
       liveAttachmentCapabilities(environmentId, composerFilesSnapshot, m);
 
@@ -1271,6 +1306,51 @@ export function useComposerSend(input: ComposerSendInput) {
     };
     sendInFlightRef.current = true;
     const sendGeneration = ++composerSendGenerationRef.current;
+    if (attempt.recovering && !input.coordinatorFirstSend && multipleModelSelections === null) {
+      const prior = await confirmSubmission({
+        environmentId,
+        input: {
+          threadId: threadIdForSend,
+          messageId: messageIdForSend,
+          allowMissingDraft: isLocalDraftThread,
+        },
+      });
+      if (
+        prior._tag !== "Success" ||
+        prior.value ||
+        attempt.changed ||
+        draftChangedDuringPreparation() ||
+        !isCurrentRouteThread()
+      ) {
+        sendInFlightRef.current = false;
+        if (prior._tag === "Success" && prior.value) {
+          attempt.settle(false);
+          setThreadError(
+            threadIdForSend,
+            m(
+              msg(
+                "The host already received this message. Send again only if you want a second copy.",
+              ),
+            ),
+          );
+        } else if (prior._tag === "Success" && attempt.changed) {
+          attempt.settle(false);
+          setThreadError(
+            threadIdForSend,
+            m(
+              msg(
+                "The earlier send was not found. Review your changes and send again to start a new request.",
+              ),
+            ),
+          );
+        } else
+          setThreadError(
+            threadIdForSend,
+            m(msg("Unable to verify the previous send. Check the thread before retrying.")),
+          );
+        return;
+      }
+    }
     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
     if (attachmentCapabilitiesBeforeUpload.fileBlockReason !== null) {
       sendInFlightRef.current = false;
@@ -1377,6 +1457,27 @@ export function useComposerSend(input: ComposerSendInput) {
             sendCtx?.shownPendingApprovalIds.includes(approval.requestId),
           )
         : [];
+    const reserveReceipt =
+      !input.coordinatorFirstSend &&
+      multipleModelSelections === null &&
+      approvalFeedbackTarget === undefined;
+    if (reserveReceipt) {
+      try {
+        await attempt.reserve(clientProfileId());
+      } catch {
+        sendInFlightRef.current = false;
+        setDockedDraftHeroThreadKey((current) => (current === activeThreadKey ? null : current));
+        setThreadError(
+          threadIdForSend,
+          m(
+            msg(
+              "Could not save the delivery receipt. Check local storage and other windows before retrying.",
+            ),
+          ),
+        );
+        return;
+      }
+    }
     if (approvalsToDecline.length > 0 || approvalFeedbackTarget !== undefined) {
       // A draft edited since send, or a paste still landing in it, is no longer the message
       // the user sent.
@@ -1483,6 +1584,7 @@ export function useComposerSend(input: ComposerSendInput) {
         setDockedDraftHeroThreadKey((currentThreadKey) =>
           currentThreadKey === activeThreadKey ? null : currentThreadKey,
         );
+        if (reserveReceipt && !attempt.recovering) attempt.settle(false);
         const notice = approvalRedirectNotice(
           {
             draftChanged,
@@ -1526,6 +1628,56 @@ export function useComposerSend(input: ComposerSendInput) {
       usesAttachmentUploads: turnUsesAttachmentUploads,
       draftTarget: composerDraftTarget,
     });
+    // A coordinator is created by the ownership service. Never bootstrap a second
+    // ordinary thread or promote a dashboard draft into the main application route.
+    if (input.coordinatorFirstSend) {
+      const send = input.coordinatorFirstSend;
+      const result = await settlePromise(async () => {
+        const attachments = await turnAttachmentsPromise;
+        const reason = readLiveAttachmentCapabilities().fileBlockReason;
+        if (reason) throw new Error(reason);
+        if (draftChangedDuringPreparation())
+          throw new Error(m(msg("The draft changed. Review it before sending.")));
+        await send(
+          {
+            threadId: threadIdForSend,
+            message: {
+              messageId: messageIdForSend,
+              role: "user",
+              attachments,
+              ...withMessageContext({
+                text: outgoingMessageText,
+                context: buildOutgoingMessageContext(
+                  boundAttachmentIds(attachments, composerAttachmentsSnapshot),
+                ),
+              }),
+            },
+            modelSelection: ctxSelectedModelSelection,
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode: "queue",
+            createdAt: messageCreatedAt,
+          },
+          attempt.fingerprint,
+        );
+      });
+      sendInFlightRef.current = false;
+      if (isCurrentRouteThread()) resetLocalDispatch();
+      if (result._tag === "Failure") {
+        setThreadError(
+          threadIdForSend,
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+            m(msg("Failed to send message.")),
+        );
+      } else {
+        if (!draftChangedDuringPreparation()) {
+          clearComposerDraftContent(composerDraftTarget);
+          if (turnUsesAttachmentUploads) releaseDraftAttachments(composerAttachmentsSnapshot);
+        }
+        void recordPromptSent(environmentId);
+      }
+      return;
+    }
     if (multipleModelSelections !== null) {
       await sendToMultipleModels({
         threadId: threadIdForSend,
@@ -1668,6 +1820,7 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
+    if (failure !== null && !attempt.recovering) attempt.settle(false);
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
@@ -1727,6 +1880,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const launch = startThreadTurn({
         environmentId,
         input: {
+          commandId: CommandId.make(attempt.id),
           threadId: threadIdForSend,
           message: {
             messageId: messageIdForSend,
@@ -1774,9 +1928,26 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
       const startResult = await startPromise;
-      if (startResult._tag === "Failure") {
+      // A lost response can follow a committed queue entry. Only read the host here.
+      const confirmation =
+        startResult._tag === "Failure" && isAtomCommandOutcomeUnknown(startResult)
+          ? await confirmSubmission({
+              environmentId,
+              input: {
+                threadId: threadIdForSend,
+                messageId: messageIdForSend,
+                allowMissingDraft: isLocalDraftThread,
+              },
+            })
+          : null;
+      if (
+        startResult._tag === "Failure" &&
+        !(confirmation?._tag === "Success" && confirmation.value)
+      ) {
+        attempt.settle(isAtomCommandOutcomeUnknown(startResult));
         failure = startResult;
       } else {
+        attempt.settle(false);
         turnStartSucceeded = true;
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({

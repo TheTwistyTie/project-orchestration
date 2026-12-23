@@ -1,3 +1,7 @@
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "./useLocalStorage";
+import { getClientSettings, useClientSettings } from "./useSettings";
+import { dashboardEnabledForClient } from "../projectDashboard";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -39,6 +43,7 @@ type ScratchEnvironment = Pick<EnvironmentPresentation, "connection" | "serverCo
 
 export function createScratchProjectActions(input: {
   readonly environments: () => Iterable<ScratchEnvironment>;
+  readonly preferred?: string;
   readonly primaryEnvironmentId: () => EnvironmentId | null;
   readonly registry: AtomRegistry.AtomRegistry;
   readonly handleNewThread: NewThreadHandler;
@@ -53,6 +58,12 @@ export function createScratchProjectActions(input: {
 
   // The primary (local) environment wins; `fallback` only applies when it offers no scratch root.
   const scratchEnvironmentId = (fallback: EnvironmentId | null): EnvironmentId | null => {
+    if (input.preferred) {
+      for (const entry of input.environments())
+        if (entry.environmentId === input.preferred && scratchWorkspaceRootFor(entry.environmentId))
+          return entry.environmentId;
+      return null;
+    }
     const primary = input.primaryEnvironmentId();
     if (primary !== null && scratchWorkspaceRootFor(primary) !== null) return primary;
     if (fallback !== null && scratchWorkspaceRootFor(fallback) !== null) return fallback;
@@ -80,11 +91,27 @@ export function createScratchProjectActions(input: {
     return null;
   };
 
-  const startScratchThread = async (environmentId: EnvironmentId) => {
+  const startScratchThread = async (
+    environmentId: EnvironmentId,
+    quickTask = dashboardEnabledForClient(getClientSettings()),
+  ) => {
     const project = await openScratchProject(environmentId);
     if (project) {
       await input
-        .handleNewThread(scopeProjectRef(project.environmentId, project.id))
+        .handleNewThread(
+          scopeProjectRef(project.environmentId, project.id),
+          ...(quickTask
+            ? ([
+                {
+                  quickTask: true,
+                  envMode: "local" as const,
+                  branch: null,
+                  worktreePath: null,
+                  startFromOrigin: false,
+                },
+              ] as const)
+            : ([] as const)),
+        )
         .catch((error: unknown) => reportScratchFailure(error));
     }
   };
@@ -97,7 +124,10 @@ export function useScratchProject() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const registry = useContext(RegistryContext);
   const handleNewThread = useNewThreadHandler();
+  const [preferred] = useLocalStorage("projects:preferred-host:v1", "", Schema.String);
+  const enabled = useClientSettings(dashboardEnabledForClient);
   return createScratchProjectActions({
+    preferred: enabled ? preferred : "",
     environments: () => environments,
     primaryEnvironmentId: () => primaryEnvironmentId,
     registry,

@@ -81,6 +81,9 @@ import {
   composerFileNeedsReattach,
   hydrateImagesFromPersisted,
   partializeComposerDraftStoreState,
+  readComposerDraftPrompt,
+  resolveLiveComposerDraftTarget,
+  coordinatorActivityDraftId,
   queuedRunEditDraftId,
   useComposerDraftStore,
   DraftId,
@@ -199,6 +202,51 @@ function draftFor(threadId: ThreadId, environmentId: EnvironmentId = LEGACY_TEST
 function draftByKey(key: string) {
   return useComposerDraftStore.getState().draftsByThreadKey[key] ?? undefined;
 }
+
+describe("coordinator composer surfaces", () => {
+  const ref = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("project-coordinator:fixture"));
+  const activity = coordinatorActivityDraftId(ref);
+  beforeEach(() => {
+    resetComposerDraftStore();
+  });
+  it("targets the original empty activity draft when dictation finishes after a switch", () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(ref, "other pane");
+    expect(readComposerDraftPrompt(activity)).toBe("");
+    const original = resolveLiveComposerDraftTarget(activity);
+    expect(original).toBe(activity);
+    store.setPrompt(original!, "transcribed");
+    expect(readComposerDraftPrompt(ref)).toBe("other pane");
+    expect(readComposerDraftPrompt(activity)).toBe("transcribed");
+    expect(resolveLiveComposerDraftTarget(DraftId.make("discarded"))).toBeNull();
+  });
+  it("clears only the submitted surface and recovers both drafts by stable key", () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(ref, "dashboard");
+    store.setPrompt(activity, "activity");
+    expect(store.getComposerDraft(coordinatorActivityDraftId({ ...ref }))?.prompt).toBe("activity");
+    expect(store.getComposerDraft(ref)?.prompt).toBe("dashboard");
+    store.clearComposerContent(activity);
+    expect(store.getComposerDraft(activity)?.prompt ?? "").toBe("");
+    expect(store.getComposerDraft(ref)?.prompt).toBe("dashboard");
+    store.setPrompt(activity, "still here");
+    store.clearComposerContent(ref);
+    expect(store.getComposerDraft(activity)?.prompt).toBe("still here");
+  });
+  it("clears both surfaces only on the removed host", () => {
+    const store = useComposerDraftStore.getState();
+    const remote = coordinatorActivityDraftId(
+      scopeThreadRef(EnvironmentId.make("second"), ref.threadId),
+    );
+    store.setPrompt(ref, "dashboard");
+    store.setPrompt(activity, "activity");
+    store.setPrompt(remote, "remote");
+    clearComposerDraftsEnvironment(ref.environmentId);
+    expect(store.getComposerDraft(ref)).toBeNull();
+    expect(store.getComposerDraft(activity)).toBeNull();
+    expect(store.getComposerDraft(remote)?.prompt).toBe("remote");
+  });
+});
 
 describe("composerDraftStore addImages", () => {
   const threadId = ThreadId.make("thread-dedupe");
@@ -1019,6 +1067,47 @@ describe("composerDraftStore project draft thread mapping", () => {
     upload.resolve();
   });
 
+  it("restores a dashboard prompt, mode and image on the original host after repeated restarts", () => {
+    const store = useComposerDraftStore.getState();
+    const id = DraftId.make(
+      "project-coordinator:draft:" +
+        JSON.stringify([projectRef.environmentId, projectRef.projectId]),
+    );
+    store.setLogicalProjectDraftThreadId(id, projectRef, id, {
+      threadId: ThreadId.make(id),
+      runtimeMode: "approval-required",
+    });
+    store.setPrompt(id, "Build the valley");
+    let state = useComposerDraftStore.getState();
+    const image = {
+      id: "ref",
+      name: "valley.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      dataUrl: "data:image/png;base64,AA==",
+    };
+    for (let n = 0; n < 3; n++) {
+      const saved = JSON.parse(JSON.stringify(partializeComposerDraftStoreState(state)));
+      if (!n) {
+        saved.draftsByThreadKey[id].attachments = [image];
+        saved.draftThreadsByThreadKey[id].environmentId = "project-coordinator";
+        saved.draftThreadsByThreadKey[id].threadId = id.slice(id.indexOf(":") + 1);
+      }
+      state = useComposerDraftStore.persist.getOptions().merge!(
+        saved,
+        useComposerDraftStore.getInitialState(),
+      );
+      expect(state.draftThreadsByThreadKey[id]).toMatchObject({
+        ...projectRef,
+        threadId: id,
+        runtimeMode: "approval-required",
+      });
+      expect(state.draftsByThreadKey[id]).toMatchObject({
+        prompt: "Build the valley",
+        persistedAttachments: [image],
+      });
+    }
+  });
   it("keeps a group draft apart from the project's ordinary draft, through a reload", () => {
     const store = useComposerDraftStore.getState();
     const group = { id: "group-1", name: "Launch" };

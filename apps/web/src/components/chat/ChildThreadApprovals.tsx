@@ -1,3 +1,10 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  approvalAttempt,
+  respondOnce,
+  useApprovalResponses,
+  usePermissionChanges,
+} from "./threadPermissionChanges";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
@@ -23,7 +30,10 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
   const messages = useMessages();
-  const [responding, setResponding] = useState(false);
+  const key = scopedThreadKey(entry.thread);
+  const responding = useApprovalResponses(
+    (s) => s.get(key)?.includes(entry.approval.requestId) ?? false,
+  );
   const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
   return (
@@ -66,22 +76,35 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
             if (!canRespond || responding) return;
-            setResponding(true);
-            setError(null);
-            const result = await respond({
-              environmentId: entry.thread.environmentId,
-              input: { threadId: entry.thread.threadId, requestId, decision },
-            });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              const failure = squashAtomCommandFailure(result);
-              setError(
-                failure instanceof Error
-                  ? failure.message
-                  : gt`Failed to submit approval decision.`,
-              );
+            if (
+              decision !== "decline" &&
+              decision !== "cancel" &&
+              usePermissionChanges.getState().get(key)?.pending
+            ) {
+              setError(gt`Wait for the host to confirm permissions before approving.`);
+              return;
             }
-            setResponding(false);
-            return result;
+            return respondOnce(key, requestId, async () => {
+              setError(null);
+              const result = await respond({
+                environmentId: entry.thread.environmentId,
+                input: {
+                  threadId: entry.thread.threadId,
+                  requestId,
+                  decision,
+                  commandId: approvalAttempt(key, requestId, decision),
+                },
+              });
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                const failure = squashAtomCommandFailure(result);
+                setError(
+                  failure instanceof Error
+                    ? failure.message
+                    : gt`Failed to submit approval decision.`,
+                );
+              }
+              return result;
+            });
           }}
         />
       </div>

@@ -1,3 +1,5 @@
+import { ProjectId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   scopeProjectRef,
@@ -5,6 +7,11 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  CommandId,
+  ProjectOwnershipError,
+  NodeId,
+  RuntimeRequestId,
+  ProviderSessionId,
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
@@ -50,7 +57,9 @@ import {
   PROJECT_ID,
   answerRpc,
   dispatchedCommands,
+  shellOf,
   installFakeEnvironment,
+  publishRuntimeMode,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
@@ -997,10 +1006,7 @@ it("pastes oversized local files as path chips in full access and keeps the limi
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
   await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
   await userEvent.click(editor);
@@ -1114,7 +1120,10 @@ it("pastes oversized local files as path chips in full access and keeps the limi
   // Outside full access, the same local file still hits the attachment size limit error.
   await act(() => {
     useComposerDraftStore.getState().clearComposerContent(threadRef);
-    useComposerDraftStore.getState().setRuntimeMode(threadRef, "approval-required");
+  });
+  // The execution host now owns this setting, including changes from another window.
+  await act(async () => {
+    await publishRuntimeMode(thread.id, "approval-required");
   });
   {
     using _bridge = stubGlobal("desktopBridge", {
@@ -1444,4 +1453,1326 @@ it("/fork in an embedded side chat forks from its last completed response", asyn
     .element(page.getByRole("textbox", { name: `Message ${sideChat.title} fork`, exact: true }))
     .toBeVisible();
   expect(readComposerDraftPrompt(sideChatRef)).toBe("");
+});
+
+it("dashboard input follows the active editor across dock changes", async () => {
+  // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:atlas", 1),
+    runtimeMode: "approval-required" as const,
+  };
+  const topic = threadWithHistory("Archive", 1);
+  using _environment = installFakeEnvironment([coordinator, topic], {
+    projectDashboard: true,
+    acceptCommands: true,
+    holdCommand: (cmd) => cmd.type === "thread.runtime-mode.set" && cmd.runtimeMode === "auto",
+  });
+  using _safety = answerRpc(WS_METHODS.projectSafety, () =>
+    Effect.succeed({
+      marker: {
+        registry: ENVIRONMENT_ID,
+        logicalId: "atlas",
+        revision: 1,
+        activity: 0,
+        questions: 0,
+      },
+    }),
+  );
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      workload: { busy: 1, reserved: 1, unconfirmed: 1, native: 0, remote: 0 },
+      oversight: [
+        {
+          id: topic.id,
+          title: "Archive",
+          issues: ["Blocked queue"],
+          status: "queued",
+          run: "held",
+          childBlocked: false,
+          archived: false,
+        },
+      ],
+      objectives: [{ id: topic.id, accepted: false, ready: false, canAccept: false, blockers: [] }],
+      receipts: [{ id: topic.id, message: "question/simulation", status: "Unconfirmed" }],
+      rows: [
+        {
+          id: topic.id,
+          count: 3,
+          held: 1,
+          human: 1,
+          oldestMs: 420000,
+          heldMs: 60000,
+          starved: 1,
+          legacy: 0,
+        },
+      ],
+    }),
+  );
+  let familyRevision = 1;
+  using _familyPermissions = answerRpc(WS_METHODS.projectPermissions, () =>
+    Effect.succeed(
+      [coordinator, topic].map((item) => ({
+        id: item.id,
+        title: item.title,
+        mode: "full-access",
+        revision: familyRevision,
+        archived: false,
+        provider: false,
+        parent: item === topic ? coordinator.id : null,
+        supervisor: null,
+        held: false,
+        queueRevision: 0,
+        restricted: false,
+        managed: false,
+      })),
+    ),
+  );
+  using _exchanges = answerRpc(WS_METHODS.projectExchanges, () =>
+    Effect.succeed([
+      {
+        id: "agent-message",
+        sender: topic.id,
+        recipient: coordinator.id,
+        at: "2026-12-21T00:00:00Z",
+        run: "r",
+        status: "interrupted",
+        attempts: 2,
+        providerTurnRecorded: true,
+        permissionRevision: 1,
+      },
+    ]),
+  );
+  const journalIds: string[] = [];
+  using _journal = answerRpc(
+    WS_METHODS.projectJournal,
+    ({ operation }: { operation: { id: string; type: string; text: string } }) => {
+      if (operation.type === "inbox")
+        return Effect.succeed([
+          {
+            sequence: 9,
+            id: "human",
+            messageId: "q",
+            kind: "escalate",
+            version: 1,
+            origin: "operator",
+            sender: topic.id,
+            recipient: null,
+            path: [topic.id, coordinator.id],
+            text: "What should we prioritize?",
+            reason: "Review scope",
+            actor: "operator",
+            at: "2026-12-21T00:00:00Z",
+            priority: 1,
+            permissionRevision: 0,
+            recipientRevision: 0,
+            revision: 1,
+            device: "test",
+            route: null,
+          },
+        ]);
+      journalIds.push(operation.id);
+      if (journalIds.length === 1)
+        return Effect.fail(new ProjectOwnershipError({ message: "Connection dropped" }));
+      return Effect.succeed([
+        {
+          sequence: 1,
+          id: operation.id,
+          messageId: operation.id,
+          kind: "post",
+          version: 1,
+          origin: "operator",
+          sender: topic.id,
+          recipient: coordinator.id,
+          text: operation.text,
+          actor: "operator",
+          at: "2026-12-21T00:00:00Z",
+          priority: 1,
+          permissionRevision: 0,
+          recipientRevision: 0,
+          revision: 1,
+          device: "test",
+          route: null,
+        },
+      ]);
+    },
+  );
+  const edits: unknown[] = [];
+  using _write = answerRpc(WS_METHODS.projectOwnershipChange, (input: { edit: unknown }) => {
+    edits.push(input.edit);
+    return Effect.succeed({});
+  });
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      plans: [
+        {
+          id: ThreadId.make("plan:terrain"),
+          coordinator: coordinator.id,
+          modelSelection: coordinator.modelSelection,
+          status: "proposed",
+          version: 1,
+          priority: 3,
+          kind: "task",
+          title: "Generate terrain",
+          objective: "Build the first mountain layer",
+        },
+      ],
+      decisionLog: [
+        {
+          id: "d",
+          at: "2026-12-21T00:00:00Z",
+          actor: "operator",
+          device: "test",
+          source: topic.id,
+          statement: "Separate worktrees",
+          rationale: "Protect main checkout",
+          question: null,
+          supersedes: null,
+        },
+      ],
+      logicalId: "atlas",
+      revision: 1,
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+  const direct = page.getByTestId("composer-editor").first();
+  await expect.element(direct).toBeVisible();
+  const openControls = async (name: RegExp) => {
+    await page.getByRole("button", { name: "More project views" }).click();
+    await page.getByRole("menuitem", { name }).click();
+  };
+  const backToThreads = () => page.getByRole("button", { name: "Back to threads" }).click();
+  await expect.element(page.getByRole("button", { name: "New topic" })).toHaveLength(0);
+  await expect.element(page.getByText(/Queued messages are held/).first()).toBeVisible();
+  await expect.element(page.getByText("1 question for you")).toBeVisible();
+  await page.getByRole("button", { name: "Review plans" }).click();
+  await expect.element(page.getByText("Build the first mountain layer")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Approve plan" })).toBeEnabled();
+  await backToThreads();
+  await openControls(/^Goals & blockers/);
+  await expect.element(page.getByText(/Queued messages are held/).last()).toBeVisible();
+  await backToThreads();
+  await openControls(/^Delegation/);
+  await expect.element(page.getByText(/2 of 4 slots free/).first()).toBeVisible();
+  await expect
+    .element(page.getByRole("radio", { name: "Autonomous orchestration", exact: true }))
+    .toBeVisible();
+  await backToThreads();
+  await openControls(/^Project decisions/);
+  const decisionSearch = page.getByRole("searchbox", { name: "Search decisions" });
+  await decisionSearch.fill("unrelated");
+  await expect.element(page.getByText("Protect main checkout")).toHaveLength(0);
+  await openControls(/^Project settings/);
+  await expect.element(direct).toBeVisible();
+  const savedPolicies: unknown[] = [];
+  using _policy = answerRpc(WS_METHODS.projectPlan, (input) => {
+    savedPolicies.push(input);
+    return Effect.succeed({});
+  });
+  const maximum = page.getByRole("combobox", { name: "Delegation limit" });
+  const initial = page.getByRole("combobox", { name: "Default mode" });
+  await expect.element(initial).toHaveValue("approval-required");
+  await maximum.selectOptions("auto");
+  await initial.selectOptions("auto");
+  await maximum.selectOptions("auto-accept-edits");
+  await expect.element(initial).toHaveValue("auto-accept-edits");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(initial).toHaveValue("approval-required");
+  expect(savedPolicies).toHaveLength(0);
+  await maximum.selectOptions("auto");
+  await initial.selectOptions("auto-accept-edits");
+  await page.getByRole("button", { name: "Save permissions" }).click();
+  await vi.waitFor(() =>
+    expect(savedPolicies).toEqual([
+      {
+        registry: ENVIRONMENT_ID,
+        projectId: PROJECT_ID,
+        logicalId: "atlas",
+        revision: 1,
+        operation: { type: "permissionDefaults", initial: "auto-accept-edits", maximum: "auto" },
+      },
+    ]),
+  );
+  await openControls(/^Project decisions/);
+  await expect.element(decisionSearch).toHaveValue("unrelated");
+  await decisionSearch.fill("worktrees");
+  await expect.element(page.getByText("Protect main checkout")).toBeVisible();
+  await backToThreads();
+  await page
+    .getByRole("navigation", { name: "Project views" })
+    .getByRole("button", { name: "Queue", exact: true })
+    .click();
+  await expect.element(page.getByText(/Unconfirmed · question/)).toBeVisible();
+  await expect.element(page.getByText(/Oldest unheld/)).toBeVisible();
+  await expect.element(page.getByText(/long waits/)).toBeVisible();
+  await backToThreads();
+  await openControls(/^Project settings/);
+  await userEvent.click(
+    Array.from(
+      document.querySelectorAll<HTMLElement>(".project-control-pane:not([hidden]) summary"),
+    ).find((element) => element.textContent?.trim() === "Advanced")!,
+  );
+  await page.getByRole("button", { name: "Choose agents" }).click();
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  await page.getByRole("button", { name: "Review restrictions (2)" }).click();
+  await page
+    .getByRole("group", { name: "Confirm restrictions" })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Review restrictions (2)" }).click();
+  familyRevision++;
+  await page.getByRole("button", { name: "Apply restrictions (2)" }).click();
+  await expect.element(page.getByText(/The family changed or the owner is offline/)).toBeVisible();
+  await backToThreads();
+  await page
+    .getByRole("navigation", { name: "Project views" })
+    .getByRole("button", { name: "Inbox", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Load agent exchanges" }).click();
+  await expect
+    .element(page.getByText(/Current run · interrupted · 2 known starts · Provider turn recorded/))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Human inbox", exact: true }))
+    .toBeVisible();
+  await page.getByText("New supervisor note", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Source thread" }).selectOptions(topic.id);
+  await page.getByRole("textbox", { name: "Supervisor note" }).fill("Review checkpoint");
+  await page.getByRole("button", { name: "Record note" }).click();
+  await expect.element(page.getByRole("button", { name: "Retry same request" })).toBeVisible();
+  await backToThreads();
+  await page
+    .getByRole("navigation", { name: "Project views" })
+    .getByRole("button", { name: "Inbox", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Retry same request" }).click();
+  await expect.element(page.getByRole("button", { name: "Acknowledge manually" })).toBeVisible();
+  expect(journalIds).toHaveLength(2);
+  expect(journalIds[0]).toBe(journalIds[1]);
+  await page.getByRole("button", { name: "Human inbox", exact: true }).click();
+  await expect.element(page.getByText("Questions for you", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("What should we prioritize?", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Record answer" })).toBeDisabled();
+  await page
+    .getByRole("textbox", { name: "Response or recommendation" })
+    .fill("Keep current scope");
+  await expect.element(page.getByRole("button", { name: "Record answer" })).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: "Escalate to human" })).toHaveLength(0);
+  await expect.element(direct).not.toHaveTextContent("What should we prioritize?");
+  await backToThreads();
+  await expect.element(page.getByRole("textbox", { name: "Topic name" })).toHaveLength(0);
+  await page.getByRole("button", { name: "Edit Thread Archive" }).click();
+  await page.getByRole("button", { name: "Move", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Keep current supervisor" }))
+    .toBeDisabled();
+  await page.getByRole("combobox", { name: "Move to" }).selectOptions("");
+  await expect.element(page.getByRole("button", { name: "Keep current supervisor" })).toBeEnabled();
+  await expect
+    .element(page.getByRole("button", { name: "Transfer to destination supervisor" }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(edits).toHaveLength(0);
+  for (const choice of ["keep", "transfer"]) {
+    await page.getByRole("button", { name: "Edit Thread Archive" }).click();
+    await page.getByRole("button", { name: "Move", exact: true }).click();
+    await page.getByRole("combobox", { name: "Move to" }).selectOptions("");
+    await page
+      .getByRole("button", {
+        name: choice === "keep" ? "Keep current supervisor" : "Transfer to destination supervisor",
+      })
+      .click();
+    await expect
+      .poll(() => edits.at(-1))
+      .toMatchObject({ type: "move", ids: [topic.id], parent: null, choice });
+  }
+  const views = page.getByRole("navigation", { name: "Project views" });
+  const activityHeader = page.getByText("Orchestrator activity", { exact: true });
+  await activityHeader.click();
+  for (const name of [/^Plans/, /^Inbox/, /^Queue/, /^Threads/]) {
+    const tab = views.getByRole("button", { name });
+    await tab.click();
+    await expect.element(tab).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(page.getByRole("button", { name: "Open full conversation" }))
+      .toBeVisible();
+    await expect.element(direct).toBeVisible();
+  }
+  await activityHeader.click();
+  const pause = page.getByRole("button", { name: "Pause queue" });
+  expect(pause.element().closest(".dashboard-chat-title")).not.toBeNull();
+  await pause.click();
+  await expect.element(page.getByTestId("composer-editor")).toHaveLength(1);
+  await expect
+    .poll(() =>
+      dispatchedCommands().some(
+        (cmd) =>
+          cmd.type === "thread.metadata.update" &&
+          cmd.threadId === coordinator.id &&
+          cmd.queueControl?.paused &&
+          cmd.queueControl.expectedRevision === 0,
+      ),
+    )
+    .toBe(true);
+  await userEvent.click(direct);
+  await userEvent.keyboard("Direct draft");
+  const pin = page.getByText("Orchestrator activity", { exact: true });
+  await pin.click();
+  await page.getByRole("button", { name: "Open full conversation" }).click();
+  const detail = page.getByTestId("composer-editor").nth(1);
+  await expect.element(detail).toBeVisible();
+  expect(document.activeElement).toBe(direct.element());
+  await userEvent.keyboard("{F6}");
+  expect(document.activeElement === detail.element()).toBe(true);
+  await userEvent.keyboard("Activity draft");
+  await expect.element(detail).toHaveTextContent("Activity draft");
+  await expect.element(direct).toHaveTextContent("Direct draft");
+
+  await userEvent.keyboard("{Shift>}{F6}{/Shift}");
+  expect(document.activeElement === direct.element()).toBe(true);
+  await userEvent.keyboard("{Control>}f{/Control}");
+  const find = page.getByRole("search", { name: "Find in thread" });
+  await expect.element(find).toHaveLength(1);
+  expect(
+    find.element().closest("[data-dashboard-composer]")?.getAttribute("data-dashboard-composer"),
+  ).toBe("direct");
+  await page.getByRole("button", { name: "Close find" }).click();
+  const openMode = async (which: number, mode: string) => {
+    const triggers = document.querySelectorAll<HTMLButtonElement>(
+      "[data-chat-provider-model-picker]",
+    );
+    await userEvent.click(triggers[which]!);
+    const trigger = page.getByRole("button", { name: `Permissions: ${mode}`, exact: true });
+    await expect.element(trigger).toHaveAttribute("data-composer-permissions-trigger");
+    await trigger.click();
+  };
+  await expect.element(page.getByRole("button", { name: /^Permissions:/ })).toHaveLength(0);
+  await openMode(1, "Supervised");
+  await page.getByRole("menuitemradio", { name: "Auto-accept edits" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByText(/Explicit override|Elevated/)).toHaveLength(0);
+  expect(dispatchedCommands().filter((cmd) => cmd.type === "thread.runtime-mode.set")).toHaveLength(
+    1,
+  );
+  expect(dispatchedCommands().find((cmd) => cmd.type === "thread.runtime-mode.set")).toMatchObject({
+    expectedPermissionRevision: 0,
+    expectedRuntimeMode: "approval-required",
+  });
+  await openMode(0, "Auto-accept edits");
+  await page.getByRole("menuitemradio", { name: "Supervised" }).click();
+  await userEvent.keyboard("{Escape}");
+  await openMode(0, "Supervised");
+  await page.getByRole("menuitemradio", { name: "Auto", exact: true }).click();
+  await expect.element(page.getByText(/Saving permissions/)).toHaveLength(2);
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().filter((cmd) => cmd.type === "thread.runtime-mode.set"),
+    ).toHaveLength(3),
+  );
+  await rejectPendingCommand("Host refused the change");
+  await expect.element(page.getByText(/Saving permissions/)).toHaveLength(0);
+  await userEvent.keyboard("{Escape}");
+  await openMode(1, "Supervised");
+  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}");
+  const sort = page.getByRole("button", { name: "Filter and sort" });
+  await sort.click();
+  await page.getByRole("menuitemradio", { name: "Title", exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await page.getByRole("button", { name: /^Thread Archive/ }).click();
+  await expect.element(detail).not.toHaveTextContent("Activity draft");
+  await page.getByRole("button", { name: "Previous thread" }).click();
+  await expect.element(detail).toHaveTextContent("Activity draft");
+  await expect.element(direct).toHaveTextContent("Direct draft");
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${topic.id}` });
+  await expect.element(page.getByTestId("composer-editor")).toHaveLength(1);
+  await router.navigate({
+    to: "/dashboard/$environmentId/$projectId",
+    params: { environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID },
+  });
+  await expect.element(detail).toHaveTextContent("Activity draft");
+  await expect.element(direct).toHaveTextContent("Direct draft");
+  await sort.click();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Title", exact: true }))
+    .toHaveAttribute("aria-checked", "true");
+  await userEvent.keyboard("{Escape}");
+  await openControls(/^Delegation/);
+  await page.getByRole("button", { name: "Limit agent access" }).click();
+  await page.getByRole("button", { name: "Choose agents" }).click();
+  await page.getByRole("button", { name: "Select all", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Also pause selected queues" }).click();
+  await page.getByRole("button", { name: "Review restrictions (2)" }).click();
+  const beforeBatch = dispatchedCommands().length;
+  await page.getByRole("button", { name: "Apply restrictions (2)" }).click();
+  await expect
+    .element(page.getByText(/Queue paused, Restriction requested, Queue pause unconfirmed/))
+    .toHaveLength(2);
+  await expect.element(page.getByText("Still above limit", { exact: true })).toHaveLength(2);
+  const batch = dispatchedCommands().slice(beforeBatch);
+  for (const threadId of [coordinator.id, topic.id]) {
+    expect(batch).toContainEqual(
+      expect.objectContaining({ threadId, queueControl: { paused: true, expectedRevision: 0 } }),
+    );
+    expect(batch).toContainEqual(
+      expect.objectContaining({
+        threadId,
+        runtimeMode: "approval-required",
+        expectedPermissionRevision: familyRevision,
+        expectedRuntimeMode: "full-access",
+      }),
+    );
+  }
+  await backToThreads();
+  await page.getByRole("button", { name: "Close thread panel" }).click();
+  await expect.element(page.getByTestId("composer-editor")).toHaveLength(1);
+  expect(dispatchedCommands().some((cmd) => cmd.type === "thread.create")).toBe(false);
+});
+
+it("dashboard approvals share pending decisions and recover after host rejection", async () => {
+  // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:decisions", 1),
+    permissionHistory: [
+      {
+        id: CommandId.make("previous-choice"),
+        at: "2026-01-01T00:00:00.000Z",
+        mode: "approval-required",
+        previous: "auto",
+        source: "explicit",
+        actor: "Test user",
+        device: "Test desktop",
+      },
+    ] as const,
+    runtimeMode: "approval-required" as const,
+    runtimeRequests: [
+      {
+        id: RuntimeRequestId.make("pending-command"),
+        nodeId: NodeId.make("node"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("session") },
+        createdAt: DateTime.makeUnsafe(0),
+        resolvedAt: null,
+      },
+    ] as const,
+  };
+  const topic = threadWithHistory("Archive", 1);
+  using _environment = installFakeEnvironment([coordinator, topic], {
+    projectDashboard: true,
+    acceptCommands: true,
+    holdCommand: (cmd) => cmd.type === "runtime-request.respond",
+  });
+  using _exchanges = answerRpc(WS_METHODS.projectExchanges, () =>
+    Effect.succeed([
+      {
+        id: "agent-message",
+        sender: topic.id,
+        recipient: coordinator.id,
+        at: "2026-12-21T00:00:00Z",
+        run: "r",
+        status: "interrupted",
+        attempts: 2,
+        providerTurnRecorded: true,
+        permissionRevision: 1,
+      },
+    ]),
+  );
+  const journalIds: string[] = [];
+  using _journal = answerRpc(
+    WS_METHODS.projectJournal,
+    ({ operation }: { operation: { id: string; type: string; text: string } }) => {
+      journalIds.push(operation.id);
+      if (journalIds.length === 1)
+        return Effect.fail(new ProjectOwnershipError({ message: "Connection dropped" }));
+      return Effect.succeed([
+        {
+          sequence: 1,
+          id: operation.id,
+          messageId: operation.id,
+          kind: "post",
+          version: 1,
+          origin: "operator",
+          sender: topic.id,
+          recipient: coordinator.id,
+          text: operation.text,
+          actor: "operator",
+          at: "2026-12-21T00:00:00Z",
+          priority: 1,
+          permissionRevision: 0,
+          recipientRevision: 0,
+          revision: 1,
+          device: "test",
+          route: null,
+        },
+      ]);
+    },
+  );
+  const edits: unknown[] = [];
+  using _write = answerRpc(WS_METHODS.projectOwnershipChange, (input: { edit: unknown }) => {
+    edits.push(input.edit);
+    if (edits.length === 3)
+      return Effect.fail(new ProjectOwnershipError({ message: "Topic temporarily unavailable" }));
+    return Effect.succeed({});
+  });
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  await page.getByText("Orchestrator activity", { exact: true }).click();
+  await page.getByRole("button", { name: "Open full conversation" }).click();
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  const decline = page.getByRole("button", { name: "Decline", exact: true });
+  await expect.element(approve).toHaveLength(2);
+  const history = page.getByText("Recent permission changes", { exact: true });
+  await expect.element(history).toHaveLength(2);
+  await history.first().click();
+  await expect.element(page.getByText(/Test user/).first()).toBeVisible();
+  await history.first().click();
+  await approve.last().click();
+  await expect.element(decline.first()).toBeDisabled();
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().filter((cmd) => cmd.type === "runtime-request.respond"),
+    ).toHaveLength(1),
+  );
+  await rejectPendingCommand("Host denied approval");
+  await expect.element(decline.first()).toBeEnabled();
+  await decline.first().click();
+  await expect.element(approve.last()).toBeDisabled();
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().filter((cmd) => cmd.type === "runtime-request.respond"),
+    ).toHaveLength(2),
+  );
+  await rejectPendingCommand("Already resolved by another device");
+});
+
+it("dashboard groups related threads and preserves sibling priority when folded", async () => {
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:landscape", 1),
+    runtimeMode: "approval-required" as const,
+  };
+  const groups = [
+    ["Landscape generation", "Layer distant ridgelines", "Seeded terrain", "Lake reflections"],
+    ["Forest and wildlife", "Pine silhouettes", "Animal picker", "Ground the wolf on the ridge"],
+    ["Editor controls", "Drag the sun", "Palette presets", "Export a wallpaper"],
+  ];
+  const threads = groups.flatMap((titles, g) =>
+    titles.map((title, i) => ({
+      ...threadWithHistory("group-" + g + "-" + i, 1),
+      title,
+      runtimeMode: "approval-required" as const,
+    })),
+  );
+  using _environment = installFakeEnvironment([coordinator, ...threads], {
+    projectDashboard: true,
+    acceptCommands: true,
+  });
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      workload: { busy: 0, reserved: 0, unconfirmed: 0, native: 0, remote: 0 },
+      oversight: [
+        {
+          id: threads[2]!.id,
+          title: threads[2]!.title,
+          issues: ["Decision pending"],
+          status: "waiting",
+          run: "held",
+          childBlocked: false,
+          archived: false,
+        },
+      ],
+      objectives: [],
+      receipts: [],
+      rows: [],
+    }),
+  );
+  using _journal = answerRpc(WS_METHODS.projectJournal, () => Effect.succeed([]));
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      topics: {
+        version: 1,
+        journal: [],
+        undo: null,
+        rows: threads.map((thread, i) => {
+          const parent = i % 4 ? threads[i - (i % 4)]!.id : null;
+          return {
+            id: thread.id,
+            kind: parent ? "task" : "persistent",
+            priority: i % 4 === 2 ? 2 : 3,
+            parent,
+            supervisor: parent ?? coordinator.id,
+            references: [],
+            dependsOn: [],
+          };
+        }),
+      },
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  const toggle = (label: string) => page.getByRole("button", { name: label, exact: true });
+  await expect.element(toggle("Collapse Landscape generation")).toBeVisible();
+  await toggle("Collapse Forest and wildlife").click();
+  await expect
+    .element(toggle("Expand Forest and wildlife"))
+    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByText("Pine silhouettes", { exact: true })).toHaveLength(0);
+  await expect.element(page.getByText("Drag the sun", { exact: true })).toBeVisible();
+  const titles = () =>
+    Array.from(
+      document.querySelectorAll(".dashboard-thread-list [data-dashboard-navigate]"),
+      (el) => el.textContent,
+    );
+  expect(titles().findIndex((title) => title?.includes("Seeded terrain"))).toBeLessThan(
+    titles().findIndex((title) => title?.includes("Layer distant ridgelines")),
+  );
+  await expect.element(page.getByText("Seeded terrain", { exact: true })).toBeVisible();
+
+  await toggle("Expand Forest and wildlife").click();
+  await expect.element(page.getByText("Pine silhouettes", { exact: true })).toBeVisible();
+  await toggle("Collapse Landscape generation").click();
+  await expect.element(page.getByText("Seeded terrain", { exact: true })).toHaveLength(0);
+  await expect.element(page.getByText("Needs attention", { exact: true })).toBeVisible();
+  await toggle("Expand Landscape generation").click();
+  await page.getByText("Seeded terrain", { exact: true }).click();
+  await expect.element(toggle("Close thread panel")).toBeVisible();
+  await expect.element(page.getByTestId("composer-editor")).toHaveLength(2);
+});
+
+it("dashboard scopes saved topic approvals to this project", async () => {
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:autonomy", 0),
+    runtimeMode: "approval-required" as const,
+  };
+  using _environment = installFakeEnvironment([coordinator], {
+    projectDashboard: true,
+    acceptCommands: true,
+    settings: {
+      codexMcpToolApprovals: [
+        {
+          projectId: PROJECT_ID,
+          instanceId: "codex",
+          server: "t3-code-direct",
+          tool: "t3_project_topic",
+        },
+        {
+          projectId: "other-project",
+          instanceId: "codex",
+          server: "t3-code-direct",
+          tool: "t3_project_topic",
+        },
+        {
+          projectId: PROJECT_ID,
+          instanceId: "codex",
+          server: "t3-code-direct",
+          tool: "delegate_task",
+        },
+      ],
+    },
+  });
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      workload: { busy: 0, reserved: 0, unconfirmed: 0, native: 0, remote: 0 },
+      oversight: [],
+      objectives: [],
+      receipts: [],
+      rows: [],
+    }),
+  );
+  using _journal = answerRpc(WS_METHODS.projectJournal, () => Effect.succeed([]));
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const updates: unknown[] = [];
+  using _save = answerRpc(WS_METHODS.serverUpdateSettings, (input) => {
+    updates.push(input);
+    return Effect.succeed({});
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  const editor = page.getByTestId("composer-editor").first();
+  await expect.element(editor).toBeVisible();
+  await page.getByRole("button", { name: "More project views" }).click();
+  await page.getByRole("menuitem", { name: "Project settings" }).click();
+  await page.getByRole("button", { name: "Revoke topic approvals" }).click();
+  await vi.waitFor(() =>
+    expect(updates).toEqual([
+      expect.objectContaining({
+        patch: {
+          revokeCodexMcpToolApprovals: [
+            {
+              projectId: PROJECT_ID,
+              instanceId: "codex",
+              server: "t3-code-direct",
+              tool: "t3_project_topic",
+            },
+          ],
+        },
+      }),
+    ]),
+  );
+  await expect
+    .element(page.getByRole("button", { name: "Permissions: Supervised" }))
+    .toHaveLength(0);
+});
+
+it("Labs changes only the selected project’s delegation mode", async () => {
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:labs", 0),
+    runtimeMode: "approval-required" as const,
+  };
+  using _environment = installFakeEnvironment([coordinator], {
+    projectDashboard: true,
+    acceptCommands: true,
+  });
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      workload: { busy: 0, reserved: 0, unconfirmed: 0, native: 0, remote: 0 },
+      oversight: [],
+      objectives: [],
+      receipts: [],
+      rows: [],
+    }),
+  );
+  using _journal = answerRpc(WS_METHODS.projectJournal, () => Effect.succeed([]));
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      capacity: {
+        limit: 1,
+        agents: "off",
+        revision: 1,
+        actor: "Pilot",
+        device: "Local",
+        at: "now",
+      },
+      revision: 1,
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    labsWarningAccepted: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const updates: unknown[] = [];
+  using _save = answerRpc(WS_METHODS.projectPlan, (input) => {
+    updates.push(input);
+    return Effect.succeed({});
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/settings/labs"] }));
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  const picker = page.getByRole("combobox", { name: "Project for orchestration settings" });
+  await expect.element(picker).toBeVisible();
+  const mode = page.getByRole("radio", { name: "Supervised orchestration", exact: true });
+  await expect.element(mode).toHaveLength(0);
+  await picker.selectOptions(JSON.stringify([ENVIRONMENT_ID, PROJECT_ID]));
+  await expect.element(mode).toBeEnabled();
+  expect(updates).toHaveLength(0);
+  await mode.click();
+  await vi.waitFor(() =>
+    expect(updates).toEqual([
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        registry: ENVIRONMENT_ID,
+        logicalId: "atlas",
+        revision: 1,
+        operation: { type: "capacity", agents: "coordinator", manual: false, limit: 1 },
+      }),
+    ]),
+  );
+});
+
+it("dashboard keeps an idle single-device project focused on its orchestrator", async () => {
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:quiet", 0),
+    runtimeMode: "approval-required" as const,
+  };
+  using _environment = installFakeEnvironment([coordinator], {
+    projectDashboard: true,
+    acceptCommands: true,
+  });
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      workload: { busy: 0, reserved: 0, unconfirmed: 0, native: 0, remote: 0 },
+      oversight: [],
+      objectives: [],
+      receipts: [],
+      rows: [],
+    }),
+  );
+  using _journal = answerRpc(WS_METHODS.projectJournal, () => Effect.succeed([]));
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  const editor = page.getByTestId("composer-editor").first();
+  await expect.element(editor).toBeVisible();
+  const pin = page.getByText("Orchestrator activity", { exact: true });
+  await expect.element(pin).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "New topic" })).toHaveLength(0);
+  await expect.element(page.getByRole("combobox", { name: "Device filter" })).toHaveLength(0);
+  await expect.element(page.getByRole("button", { name: "Filter and sort" })).toHaveLength(0);
+  await expect.element(page.getByRole("searchbox", { name: "Find a thread" })).toHaveLength(0);
+  await expect.element(page.getByText(/^Settled \(0\)$/)).toHaveLength(0);
+  await expect.element(page.getByText(/^Needs attention · 0$/)).toHaveLength(0);
+  await pin.click();
+  await page.getByRole("button", { name: "Open full conversation" }).click();
+  await expect.element(page.getByRole("button", { name: "Close thread panel" })).toBeVisible();
+  await expect.element(page.getByTestId("composer-editor")).toHaveLength(2);
+});
+
+it("dashboard displays host restrictions on reopen and keeps drafts unsent", async () => {
+  // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:blocked", 1),
+    runtimeMode: "full-access" as const,
+    pendingRestriction: {
+      id: CommandId.make("pending-change"),
+      at: "2026-01-01T00:00:00.000Z",
+      mode: "approval-required",
+      previous: "full-access",
+      source: "explicit",
+      actor: "Test user",
+      device: "Test desktop",
+    } as const,
+  };
+  const topic = threadWithHistory("Archive", 1);
+  using _environment = installFakeEnvironment([coordinator, topic], {
+    projectDashboard: true,
+    acceptCommands: true,
+    holdCommand: (cmd) => cmd.type === "thread.runtime-mode.set" && cmd.runtimeMode === "auto",
+  });
+  using _exchanges = answerRpc(WS_METHODS.projectExchanges, () =>
+    Effect.succeed([
+      {
+        id: "agent-message",
+        sender: topic.id,
+        recipient: coordinator.id,
+        at: "2026-12-21T00:00:00Z",
+        run: "r",
+        status: "interrupted",
+        attempts: 2,
+        providerTurnRecorded: true,
+        permissionRevision: 1,
+      },
+    ]),
+  );
+  const journalIds: string[] = [];
+  using _journal = answerRpc(
+    WS_METHODS.projectJournal,
+    ({ operation }: { operation: { id: string; type: string; text: string } }) => {
+      journalIds.push(operation.id);
+      if (journalIds.length === 1)
+        return Effect.fail(new ProjectOwnershipError({ message: "Connection dropped" }));
+      return Effect.succeed([
+        {
+          sequence: 1,
+          id: operation.id,
+          messageId: operation.id,
+          kind: "post",
+          version: 1,
+          origin: "operator",
+          sender: topic.id,
+          recipient: coordinator.id,
+          text: operation.text,
+          actor: "operator",
+          at: "2026-12-21T00:00:00Z",
+          priority: 1,
+          permissionRevision: 0,
+          recipientRevision: 0,
+          revision: 1,
+          device: "test",
+          route: null,
+        },
+      ]);
+    },
+  );
+  const edits: unknown[] = [];
+  using _write = answerRpc(WS_METHODS.projectOwnershipChange, (input: { edit: unknown }) => {
+    edits.push(input.edit);
+    if (edits.length === 3)
+      return Effect.fail(new ProjectOwnershipError({ message: "Topic temporarily unavailable" }));
+    return Effect.succeed({});
+  });
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+
+  const editor = page.getByTestId("composer-editor").first();
+  await expect.element(editor).toBeVisible();
+  await page.getByText("Orchestrator activity", { exact: true }).click();
+  await page.getByRole("button", { name: "Open full conversation" }).click();
+  await expect.element(page.getByText(/Restricting permissions to Supervised/)).toHaveLength(2);
+  await expect
+    .element(page.getByRole("button", { name: "Permissions: Full access" }))
+    .toHaveLength(0);
+  await editor.click();
+  await userEvent.keyboard("Keep draft{Enter}");
+  await expect.element(editor).toHaveTextContent("Keep draft");
+  expect(dispatchedCommands().some((cmd) => cmd.type === "message.dispatch")).toBe(false);
+  await page.getByRole("button", { name: "Check again" }).first().click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "thread.runtime-mode.set",
+        runtimeMode: "approval-required",
+        expectedRuntimeMode: "full-access",
+      }),
+    ),
+  );
+});
+
+it("dashboard loads only the missing family among 500 organized threads", async () => {
+  // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:atlas", 1),
+    runtimeMode: "approval-required" as const,
+  };
+  const topics = Array.from({ length: 500 }, (_, i) => ({
+    ...threadWithHistory("Scale-" + i, 1),
+    ...(i === 0 ? { olderSettled: true as const } : {}),
+  }));
+  performance.mark("dashboard-scale-start");
+  using _environment = installFakeEnvironment([coordinator, ...topics], {
+    projectDashboard: true,
+    acceptCommands: true,
+    holdCommand: (cmd) => cmd.type === "thread.runtime-mode.set" && cmd.runtimeMode === "auto",
+  });
+  const reads: ThreadId[] = [];
+  using _families = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+    (input: { threadId: ThreadId }) => {
+      reads.push(input.threadId);
+      return Effect.succeed({ threads: [shellOf(topics[0]!)], snapshotSequence: 1 });
+    },
+  );
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      topics: {
+        version: 1,
+        journal: [],
+        undo: null,
+        rows: topics.map((t) => ({
+          id: t.id,
+          kind: "task",
+          priority: t.id === topics[0]?.id ? 2 : 3,
+          parent: null,
+          supervisor: coordinator.id,
+          references: [],
+          dependsOn: [],
+        })),
+      },
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+  const direct = page.getByTestId("composer-editor").first();
+  await expect.element(direct).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Edit Thread Scale-1", exact: true }))
+    .toBeVisible();
+  const list = document.querySelector(".dashboard-thread-list")!;
+  expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1);
+  const bottom = list.getBoundingClientRect().bottom;
+  const visibleRows = Array.from(list.querySelectorAll("[data-dashboard-navigate]")).filter(
+    (row) =>
+      row.textContent?.includes("Thread Scale-") && row.getBoundingClientRect().bottom <= bottom,
+  );
+  expect(visibleRows.length).toBeGreaterThanOrEqual(5);
+  await expect.poll(() => reads.includes(topics[0]!.id)).toBe(true);
+  await page.getByRole("button", { name: "Settled (1)", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Edit Thread Scale-0", exact: true }))
+    .toBeVisible();
+  expect(new Set(reads)).toEqual(new Set([topics[0]!.id]));
+  console.info(
+    "Dashboard scale sample in ms",
+    Math.round(performance.measure("dashboard-scale", "dashboard-scale-start").duration),
+    "family requests",
+    reads.length,
+  );
+});
+
+it("projects home opens after import without a draft and keeps explicit project navigation", async () => {
+  using _environment = installFakeEnvironment([threadWithHistory("import-copy", 1)], {
+    projectDashboard: true,
+    acceptCommands: true,
+  });
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () => Stream.make(null));
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(page.getByRole("searchbox", { name: "Search projects and quick threads" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Quick thread", exact: true }))
+    .toBeVisible();
+  const selector = 'a[href="/dashboard/' + ENVIRONMENT_ID + "/" + PROJECT_ID + '"]';
+  await expect.poll(() => document.querySelector(selector) !== null).toBe(true);
+  expect(router.state.location.pathname).toBe("/");
+  document.querySelector<HTMLAnchorElement>(selector)!.click();
+  await expect
+    .poll(() => router.state.location.pathname)
+    .toBe("/dashboard/" + ENVIRONMENT_ID + "/" + PROJECT_ID);
+});
+
+it("dashboard separates settled history and finds it without losing the dashboard", async () => {
+  const { default: styles } = await import("~/index.css?inline");
+  using _environment = installFakeEnvironment(
+    [{ ...threadWithHistory("Past-work", 1), settled: true }, threadWithHistory("New-work", 0)],
+    { projectDashboard: true, acceptCommands: true },
+  );
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () => Stream.make(null));
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+  const history = page.getByRole("button", { name: "Settled (1)", exact: true });
+  await expect.element(history).toBeVisible();
+  await history.click();
+  await expect.element(page.getByRole("button", { name: "Reopen", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back to active threads" }).click();
+  await page.getByRole("searchbox", { name: "Find a thread" }).fill("Past-work");
+  await expect.element(page.getByRole("button", { name: "Reopen", exact: true })).toBeVisible();
+});
+
+it("projects home launches a quick thread supervised on its scratch workspace", async () => {
+  const projectId = ProjectId.make("project-scratch");
+  using _environment = installFakeEnvironment([], {
+    projectDashboard: true,
+    scratchWorkspaceRoot: "/workspace/scratch",
+    extraProjects: [{ id: projectId, title: "scratch" }],
+  });
+  using _scratch = answerRpc(WS_METHODS.projectsEnsureScratch, () => Effect.succeed({ projectId }));
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () => Stream.make(null));
+  using _layout = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await page.getByRole("button", { name: "Quick thread", exact: true }).click();
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("Quick task");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]?.runtimeMode).toBe("approval-required");
+  expect(launch.calls[0]?.projectId).toBe(projectId);
 });

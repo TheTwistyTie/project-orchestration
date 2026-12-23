@@ -1,3 +1,6 @@
+import { useLocalStorage } from "../hooks/useLocalStorage";
+import * as Schema from "effect/Schema";
+import { dashboardEnabledForClient } from "../projectDashboard";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -740,6 +743,9 @@ function OpenCommandPaletteDialog(props: {
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
     return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
   };
+  const projectFirst = useClientSettings(dashboardEnabledForClient);
+  const [preferred, prefer] = useLocalStorage("projects:preferred-host:v1", "", Schema.String);
+  const dashboardHosts = useServerConfigs();
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
     project: EnvironmentProject | null,
@@ -748,6 +754,17 @@ function OpenCommandPaletteDialog(props: {
     if (!projectOpen.isCurrent()) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
+      if (
+        projectFirst &&
+        addProjectDraftId === null &&
+        dashboardHosts.get(projectRef.environmentId)?.environment.capabilities.projectDashboard
+      ) {
+        await navigate({
+          to: "/dashboard/$environmentId/$projectId",
+          params: { environmentId: projectRef.environmentId, projectId: projectRef.projectId },
+        });
+        return;
+      }
       await openProjectNewThread(projectRef);
     }
   };
@@ -854,10 +871,16 @@ function OpenCommandPaletteDialog(props: {
 
     return options;
   })();
+  const preferredHost = projectFirst
+    ? addProjectEnvironmentOptions.find((o) => o.isConnected && o.environmentId === preferred)
+        ?.environmentId
+    : undefined;
   const defaultAddProjectEnvironmentId =
+    preferredHost ??
     addProjectEnvironmentOptions
       .filter((option) => option.isConnected)
-      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ?? null;
+      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ??
+    null;
   const wslAddProjectEnvironmentOption =
     addProjectEnvironmentOptions
       .filter((option) => {
@@ -1460,6 +1483,7 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
+
     setAddProjectEnvironmentId(environmentId);
     setAddProjectCloneFlow(null);
     pushPaletteView({
@@ -1497,6 +1521,7 @@ function OpenCommandPaletteDialog(props: {
     },
     keepOpen: true,
     run: async () => {
+      if (projectFirst) prefer(option.environmentId);
       run(option.environmentId);
     },
   });
@@ -1505,13 +1530,18 @@ function OpenCommandPaletteDialog(props: {
     (option) => option.environmentId,
     true,
   );
-  const addProjectEnvironmentItems = orderedAddProjectEnvironmentOptions.map((option) =>
-    buildEnvironmentItem(
-      option,
-      `action:add-project:environment:${option.environmentId}`,
-      startAddProjectSourceSelection,
-    ),
-  );
+  const addProjectEnvironmentItems = orderedAddProjectEnvironmentOptions
+    .toSorted(
+      (a, b) =>
+        Number(b.environmentId === preferredHost) - Number(a.environmentId === preferredHost),
+    )
+    .map((option) =>
+      buildEnvironmentItem(
+        option,
+        `action:add-project:environment:${option.environmentId}`,
+        startAddProjectSourceSelection,
+      ),
+    );
   const newProjectEnvironmentOptions = orderedAddProjectEnvironmentOptions.filter(
     (option) => option.isConnected && newProjectsRootFor(option.environmentId) !== null,
   );
@@ -1591,9 +1621,9 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const openNewProjectFlow = () => {
-    const defaultOption = newProjectEnvironmentOptions.toSorted(
-      compareAddProjectEnvironmentBaseOrder,
-    )[0];
+    const defaultOption =
+      newProjectEnvironmentOptions.find((o) => o.environmentId === preferredHost) ??
+      newProjectEnvironmentOptions.toSorted(compareAddProjectEnvironmentBaseOrder)[0];
     if (defaultOption) startNewProject(defaultOption.environmentId, null);
   };
 
@@ -2965,6 +2995,7 @@ function OpenCommandPaletteDialog(props: {
     startAddProjectSourceSelection(environmentId);
   };
   const switchNewProjectEnvironment = (environmentId: EnvironmentId) => {
+    if (projectFirst) prefer(environmentId);
     setNewProjectFlow((flow) => (flow === null ? flow : { ...flow, environmentId }));
     setAddProjectEnvironmentId(environmentId);
   };

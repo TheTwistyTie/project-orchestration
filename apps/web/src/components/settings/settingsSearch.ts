@@ -561,6 +561,22 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
+    id: "project-dashboard",
+    title: msg("Project dashboard"),
+    to: "/settings/labs",
+    searchTerms: [
+      msg(
+        "project orchestration delegation worker limit permissions dashboard projects threads devices environments",
+      ),
+    ],
+  },
+  {
+    id: "project-summary-refresh",
+    title: msg("Automatic summary refresh"),
+    to: "/settings/labs",
+    searchTerms: [msg("project orchestration summary provider summaries refresh")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",

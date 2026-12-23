@@ -340,7 +340,9 @@ describe("useQueuedRunEdit", () => {
     const fragment = '    if ready:\n        print("go")';
     await act(() => requireHook(hook).saveEdit(savedContent(`\n${fragment}\n`), () => {}));
     expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ input: expect.objectContaining({ text: fragment }) }),
+      expect.objectContaining({
+        input: expect.objectContaining({ text: fragment, expectedQueueEditRevision: 0 }),
+      }),
     );
   });
 
@@ -704,7 +706,9 @@ describe("useQueuedRunEdit", () => {
       editingRunId: RUN,
       threadPrompt: "",
       reply: "Failure" as const,
-      errors: ["Could not save the edited queued message."],
+      errors: [
+        "The message may have changed or started. Copy your draft before reopening it to compare.",
+      ],
       act: cancel,
     },
     {
@@ -760,6 +764,15 @@ describe("useQueuedRunEdit", () => {
     );
     expect(requireHook(hook).editingRunId).toBe(scenario.editingRunId);
     expect(promptOf(THREAD_A)).toBe(scenario.threadPrompt);
+    if (scenario.during === "the user types more") {
+      mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+      await act(() => requireHook(hook).saveEdit(savedContent("newer edit"), setThreadError));
+      expect(mocks.editQueuedRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: expect.objectContaining({ expectedQueueEditRevision: 1 }),
+        }),
+      );
+    }
   });
 });
 

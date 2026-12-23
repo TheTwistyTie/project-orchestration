@@ -153,6 +153,7 @@ import {
   composerTargetKey,
   readComposerDraftPrompt,
   resolveLiveComposerDraftTarget,
+  composerSelectionTarget,
   useComposerDraftStore,
   useComposerThreadDraft,
 } from "../../composerDraftStore";
@@ -1286,7 +1287,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     providerStatuses,
     settings,
     activeProjectId,
-    threadRef: composerDraftTarget,
+    threadRef: composerSelectionTarget(composerDraftTarget),
     threadModelSelection: activeThreadModelSelection,
     projectModelSelection: activeProjectDefaultModelSelection,
     promptInjectionState: getComposerPromptInjectionState(prompt),
@@ -4651,12 +4652,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!change) return;
         useComposerDraftStore
           .getState()
-          .setProviderModelOptions(composerDraftTarget, selectedProvider, change.modelOptions, {
-            instanceId: selectedInstanceId,
-            model: selectedModel,
-            persistSticky: true,
-          });
-        applyThreadModelPick(composerDraftTarget);
+          .setProviderModelOptions(
+            composerSelectionTarget(composerDraftTarget),
+            selectedProvider,
+            change.modelOptions,
+            {
+              instanceId: selectedInstanceId,
+              model: selectedModel,
+              persistSticky: true,
+            },
+          );
+        applyThreadModelPick(composerSelectionTarget(composerDraftTarget));
         if (change.prompt !== promptRef.current) {
           applyPromptReplacementStable(0, promptRef.current.length, change.prompt, {
             expandedCursorAfterReplace: change.cursor,

@@ -78,6 +78,7 @@ export interface SidebarProjectScopeMenuProps {
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly onSetProjectScopeKeys: (keys: readonly string[]) => void;
   readonly onToggleProjectScopeKey: (key: string) => void;
+  readonly onOpenDashboard?: ((group: SidebarProjectSnapshot) => void) | undefined;
   readonly onOpenProjectSettings: (projectGroup: SidebarProjectSnapshot) => void;
   readonly onOpenAddProject: () => void;
 }
@@ -99,6 +100,7 @@ export function SidebarProjectScopeMenu({
   keybindings,
   onSetProjectScopeKeys,
   onToggleProjectScopeKey,
+  onOpenDashboard,
   onOpenProjectSettings,
   onOpenAddProject,
 }: SidebarProjectScopeMenuProps) {
@@ -212,6 +214,8 @@ export function SidebarProjectScopeMenu({
       onSetProjectScopeKeys([]);
     } else {
       onSetProjectScopeKeys([key]);
+      const group = projectGroupByScopeKey.get(key);
+      if (group) onOpenDashboard?.(group);
     }
   };
 

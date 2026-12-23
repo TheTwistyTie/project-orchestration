@@ -28,6 +28,7 @@ import {
   composerTargetKey,
   type DraftThreadEnvMode,
   isSameModel,
+  composerSelectionTarget,
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { cancelHeldComposerSend } from "./preparingComposerImages";
@@ -181,7 +182,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
           activeThread.modelSelection.model === model,
       },
     );
-    const storedDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    const storedDraft = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerSelectionTarget(composerDraftTarget));
     const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
       ? storedDraft
       : null;
@@ -198,7 +201,8 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         shownSelection.model === resolvedModel)
     ) {
       // Re-picking the shown model keeps its options and saves it again if that save failed.
-      if (resolvedModel && !isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
+      if (resolvedModel && !isLocalDraftThread)
+        applyThreadModelPick(composerSelectionTarget(composerDraftTarget));
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
@@ -242,12 +246,16 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
-    setComposerDraftModelSelection(composerDraftTarget, nextModelSelection, {
-      explicit: true,
-      replaceOptions: true,
-    });
+    setComposerDraftModelSelection(
+      composerSelectionTarget(composerDraftTarget),
+      nextModelSelection,
+      {
+        explicit: true,
+        replaceOptions: true,
+      },
+    );
     setStickyComposerModelSelection(nextModelSelection);
-    if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
+    if (!isLocalDraftThread) applyThreadModelPick(composerSelectionTarget(composerDraftTarget));
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };
   const onProviderModelSelectStable = useStableCallback(onProviderModelSelect);

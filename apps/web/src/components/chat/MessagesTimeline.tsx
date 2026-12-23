@@ -179,12 +179,15 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 
-function timelineListStateFor(identity: string): {
+function timelineListStateFor(
+  identity: string,
+  positionKey: string,
+): {
   readonly identity: string;
   readonly rememberedPosition: RememberedTimelinePosition | undefined;
   readonly workGroupViewState: WorkGroupViewState;
 } {
-  const rememberedPosition = readTimelinePosition(identity);
+  const rememberedPosition = readTimelinePosition(positionKey);
   return {
     identity,
     rememberedPosition,
@@ -303,6 +306,7 @@ interface MessagesTimelineProps {
   footerStatus?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
+  filteredActivity?: boolean;
   timelineEntries: ReadonlyArray<TimelineEntry>;
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
@@ -313,6 +317,7 @@ interface MessagesTimelineProps {
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   routeThreadKey: string;
   displayThreadKey?: string;
+  positionKey?: string;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
   announceTurnStatus?: boolean;
   onOpenToolDiff?: (target: ToolCallDiffTarget) => void;
@@ -445,6 +450,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingRequestId = null,
   listRef,
   timelineEntries,
+  filteredActivity = false,
   findOpen = false,
   findExpanded = false,
   findQuery = "",
@@ -458,6 +464,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   turnDiffSummaries,
   routeThreadKey,
   displayThreadKey,
+  positionKey = displayThreadKey ?? routeThreadKey,
   announceTurnStatus = true,
   onOpenToolDiff,
   onOpenThread,
@@ -519,7 +526,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Find open at the opening is part of the snapshot: opening find later
   // announces its own navigation (threadFindStore's announceOpening).
   const [listState, setListState] = useState(() => ({
-    ...timelineListStateFor(listIdentityKey),
+    ...timelineListStateFor(listIdentityKey, positionKey),
     findOpenAtOpening: findOpen,
   }));
   const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<RunId>>(
@@ -551,7 +558,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   let paintedExpandedAttemptIds = expandedAttemptIds;
   const identityChanged = listState.identity !== listIdentityKey;
   const { rememberedPosition, workGroupViewState } = identityChanged
-    ? timelineListStateFor(listIdentityKey)
+    ? timelineListStateFor(listIdentityKey, positionKey)
     : listState;
   if (identityChanged) {
     setPlayingAudioRows(new Map());
@@ -666,8 +673,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const screenReaderAnnouncements = useClientSettings(
     (settings) => settings.screenReaderAnnouncements,
   );
-  const toolCallVisibility =
-    findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
+  const toolCallVisibility = filteredActivity
+    ? "showAll"
+    : findActive && preferredToolCallVisibility === "zen"
+      ? "hideAll"
+      : preferredToolCallVisibility;
   const revealedMessageId = citationRequest?.citation.messageId ?? null;
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
@@ -774,6 +784,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
+    filteredActivity,
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
@@ -1166,8 +1177,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
             workGroupState: workGroupViewState,
           },
         };
-        lastRememberedRef.current = { data: rows, threadKey: listIdentityKey, position: measured };
-        rememberTimelinePosition(listIdentityKey, measured, followingEnd);
+        lastRememberedRef.current = { data: rows, threadKey: positionKey, position: measured };
+        rememberTimelinePosition(positionKey, measured, followingEnd);
       }
     }
     return isAtEnd;
@@ -1731,7 +1742,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
 
   useThreadFindPositionReader({
-    threadKey: listIdentityKey,
+    threadKey: positionKey,
     navigate: navigateTimeline,
     timelineViewportElement,
     findFoldRunIds,
@@ -1886,10 +1897,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
               </EmptyMedia>
               <EmptyHeader>
                 <EmptyTitle>
-                  <T>No messages yet</T>
+                  {filteredActivity ? <T>No matching activity</T> : <T>No messages yet</T>}
                 </EmptyTitle>
                 <EmptyDescription>
-                  <T>Send a message to start the conversation.</T>
+                  {filteredActivity ? (
+                    <T>Choose another filter to see more activity.</T>
+                  ) : (
+                    <T>Send a message to start the conversation.</T>
+                  )}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -1908,7 +1923,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             ref={attachTimelineViewportElement}
             className="relative h-full min-h-0 @container-size"
             data-assistant-citation-viewport="true"
-            data-thread-find-key={listIdentityKey}
+            data-thread-find-key={positionKey}
             data-timeline-loading={loading ? "true" : undefined}
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}

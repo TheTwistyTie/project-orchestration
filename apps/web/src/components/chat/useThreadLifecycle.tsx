@@ -109,6 +109,7 @@ interface ThreadLifecycleInput {
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly canOperateThread: boolean;
+  readonly restrictionAllowsForceStop?: boolean;
   readonly clientSettingsHydrated: boolean;
   readonly activeThread: EnvironmentThreadShell | undefined;
   readonly activeThreadId: ThreadId | null;
@@ -650,7 +651,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           resolve: messages,
           threadId: activeThread.id,
           stop: runStop,
-          canForceStop: forceStop.canForceStop,
+          canForceStop: forceStop.canForceStop && input.restrictionAllowsForceStop !== false,
           forceStopping: forceStop.stoppingThreadId === activeThread.id,
           onForceStop: () => void forceStop.forceStopThread(activeThread.id, runStop.runId),
         })
@@ -807,6 +808,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     },
   } satisfies ChatShortcutCommands;
   return {
+    forceStop,
+    runStop,
     shortcuts,
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,

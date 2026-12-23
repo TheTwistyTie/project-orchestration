@@ -59,6 +59,7 @@ const testState = vi.hoisted(() => {
     ),
     getDraftThread: vi.fn(() => null),
     applyStickyState: vi.fn(),
+    setRuntimeMode: vi.fn(),
     setDraftThreadContext: vi.fn(),
     setLogicalProjectDraftThreadId: vi.fn(),
     setModelSelection: vi.fn(),
@@ -293,6 +294,34 @@ describe.each([
     },
   ],
 ])("useNewThreadHandler with a %s draft", (_, draft) => {
+  it("starts a quick task supervised on the requested device even with full access defaults", async () => {
+    testState.reset(draft, { envMode: null, startFromOrigin: false });
+    const opened = await useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      {
+        quickTask: true,
+        envMode: "local",
+        worktreePath: null,
+        branch: null,
+        startFromOrigin: false,
+      },
+    );
+    expect(testState.draftStore.setRuntimeMode).toHaveBeenCalledWith(
+      opened?.draftId,
+      "approval-required",
+    );
+    expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
+      "remote-project",
+      expect.objectContaining({ environmentId: "environment-ssh" }),
+      opened?.draftId,
+      expect.objectContaining({
+        runtimeMode: "approval-required",
+        envMode: "local",
+        worktreePath: null,
+        branch: null,
+      }),
+    );
+  });
   it("opens the draft before the project file is read, then applies its workspace default", async () => {
     testState.reset(draft, { envMode: null, startFromOrigin: false });
     const opened = await useNewThreadHandler()({

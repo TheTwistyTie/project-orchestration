@@ -1,3 +1,6 @@
+import { ProjectsHome } from "../components/ProjectsHome";
+import { dashboardEnabledForClient } from "../projectDashboard";
+import { useClientSettings, useClientSettingsHydrated } from "../hooks/useSettings";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { deadlineAfter } from "@t3tools/client-runtime/clock";
@@ -32,6 +35,8 @@ import { expectsPrimaryEnvironment, useEnvironmentShellHasSnapshot } from "../st
 const PRIMARY_STARTUP_TIMEOUT_MS = 5_000;
 
 function ChatIndexRouteView() {
+  const dashboard = useClientSettings(dashboardEnabledForClient);
+  const hydrated = useClientSettingsHydrated();
   const { authGateState } = Route.useRouteContext();
   const { environments, isReady } = useEnvironments();
 
@@ -40,7 +45,8 @@ function ChatIndexRouteView() {
     if (environments.length === 0) return <HostedEmptyState />;
   }
 
-  return <IndexDraftLanding />;
+  if (!hydrated) return null;
+  return dashboard ? <ProjectsHome /> : <IndexDraftLanding />;
 }
 
 function IndexDraftLanding() {

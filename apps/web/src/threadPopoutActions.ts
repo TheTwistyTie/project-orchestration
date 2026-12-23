@@ -8,7 +8,7 @@ import { closeThreadPopout, openThreadPopout, useThreadPopoutStore } from "./thr
 import { buildThreadRouteParams } from "./threadRoutes";
 
 /** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
-export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
+export function popOutThread(threadRef: ScopedThreadRef, m: M, onOpened?: () => void): void {
   const reportFailure = (error?: unknown) => {
     toastManager.add({
       type: "error",
@@ -18,6 +18,7 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
   };
   void openThreadPopout(threadRef, () => import("./components/threadPopoutChat")).then((opened) => {
     if (!opened) reportFailure();
+    else onOpened?.();
   }, reportFailure);
 }
 

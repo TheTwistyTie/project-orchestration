@@ -1,3 +1,21 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
+import { ProjectCapacity } from "../ProjectCapacity";
+import { useProjectInbox } from "../ProjectInbox";
+import { useConnectedEnvironmentIds } from "../../state/environments";
+import { useServerConfigs } from "../../state/entities";
+import { useEnvironmentScope } from "../../state/session";
+import { eligibleCoordinatorProviders } from "@t3tools/shared/projectCoordinator";
+import { useProjects } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { dashboardEnabledForClient } from "../../projectDashboard";
 import {
   backgroundCompactionDescription,
   managedCapabilityDenial,
@@ -115,6 +133,9 @@ function LabsSettings() {
   const gt = useGT();
   return (
     <SettingsPageContainer>
+      <SettingsSection id="project-orchestration" title={gt`Project orchestration`}>
+        <ProjectDashboardRow />
+      </SettingsSection>
       <SettingsSection id="beta" title={gt`Beta`}>
         <BoringSidebarRow />
         <ThreadGroupsRow />
@@ -131,6 +152,280 @@ function LabsSettings() {
         <FastWorktreeCheckoutRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function ProjectDashboardRow() {
+  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
+  const enabled = useClientSettings(dashboardEnabledForClient);
+  const automatic = useClientSettings((s) => s.projectSummaryAutoRefresh ?? true);
+  const { environments } = useEnvironments();
+  return (
+    <>
+      <SettingsRow
+        {...searchableSetting("project-dashboard")}
+        devicePreference
+        description={gt`Open a project dashboard to see thread activity and where work runs. Hiding it on this device leaves running threads alone.`}
+        control={
+          <Switch
+            aria-label={gt`Project dashboard`}
+            checked={enabled}
+            onCheckedChange={(value) =>
+              void persistClientSettingsUpdate((s) => ({
+                ...s,
+                projectDashboardEnabled: Boolean(value),
+              }))
+            }
+          />
+        }
+      />
+
+      {enabled && (
+        <>
+          <SettingsRow
+            {...searchableSetting("project-summary-refresh")}
+            devicePreference
+            description={gt`Refresh after new orchestrator replies while the dashboard is open. Manual refresh stays available.`}
+            control={
+              <Switch
+                aria-label={gt`Automatic summary refresh`}
+                checked={automatic}
+                onCheckedChange={(value) =>
+                  void persistClientSettingsUpdate((s) => ({
+                    ...s,
+                    projectSummaryAutoRefresh: Boolean(value),
+                  }))
+                }
+              />
+            }
+          />
+          {environments.map((env) => (
+            <SummaryProviderRow
+              key={env.environmentId}
+              environmentId={env.environmentId}
+              label={env.label}
+            />
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+function SummaryProviderRow({
+  environmentId,
+  label,
+}: {
+  environmentId: EnvironmentId;
+  label: string;
+}) {
+  const gt = useGT();
+  const providers = eligibleCoordinatorProviders(
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [],
+  ).filter((p) => p.driver === "codex" || p.driver === "claudeAgent");
+  const selected = useClientSettings((s) => s.projectSummaryProviders?.[environmentId] ?? "");
+  const projects = useProjects().filter((p) => p.environmentId === environmentId);
+  const [target, setTarget] = useState("");
+  const project = projects.find((p) => JSON.stringify([environmentId, p.id]) === target);
+  const overrides = useClientSettings((s) => s.projectSummaryOverrides);
+  const automatic = useClientSettings((s) => s.projectSummaryAutoRefresh ?? true);
+  const override = overrides?.[target];
+  const update = (value: { automatic?: boolean; provider?: string } | null) =>
+    persistClientSettingsUpdate((s) => {
+      const next = { ...s.projectSummaryOverrides };
+      if (value) next[target] = value;
+      else delete next[target];
+      return { ...s, projectSummaryOverrides: next };
+    });
+  return (
+    <>
+      <SettingsRow
+        devicePreference
+        title={gt`Summary provider · ${label}`}
+        description={gt`Use the chat provider or choose a different one for summaries.`}
+        control={
+          <select
+            aria-label={gt`Summary provider on ${label}`}
+            className="max-w-44 truncate rounded-md border bg-background px-2 py-1.5 text-sm"
+            value={selected}
+            onChange={(e) => {
+              const value = e.target.value;
+              void persistClientSettingsUpdate((s) => ({
+                ...s,
+                projectSummaryProviders: { ...s.projectSummaryProviders, [environmentId]: value },
+              }));
+            }}
+          >
+            <option value="">
+              <T>Use orchestrator</T>
+            </option>
+            {selected && !providers.some((p) => p.instanceId === selected) && (
+              <option value={selected} disabled>
+                {selected} · <T>Unavailable</T>
+              </option>
+            )}
+            {providers.map((p) => (
+              <option key={p.instanceId} value={p.instanceId}>
+                {p.displayName ?? p.instanceId}
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <SettingsRow
+        devicePreference
+        title={gt`Project settings · ${label}`}
+        description={gt`Choose a project to manage delegation on its host and summary preferences on this device.`}
+        control={
+          <div className="flex flex-col gap-2 text-sm">
+            <select
+              className="max-w-44 bg-background"
+              aria-label={gt`Project for orchestration settings`}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+            >
+              <option value="">{gt`Select project`}</option>
+              {projects.map((p) => (
+                <option key={p.id} value={JSON.stringify([environmentId, p.id])}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+            {project && (
+              <>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={override?.automatic ?? automatic}
+                    onChange={(e) =>
+                      void update({
+                        ...override,
+                        automatic: e.target.checked,
+                      })
+                    }
+                  />{" "}
+                  <T>Automatic refresh</T>
+                </label>
+                <select
+                  className="max-w-44 bg-background"
+                  aria-label={gt`Project summary provider`}
+                  value={override?.provider ?? selected}
+                  onChange={(e) =>
+                    void update({
+                      ...override,
+                      provider: e.target.value,
+                    })
+                  }
+                >
+                  <option value="">{gt`Use orchestrator`}</option>
+                  {providers.map((p) => (
+                    <option key={p.instanceId} value={p.instanceId}>
+                      {p.displayName ?? p.instanceId}
+                    </option>
+                  ))}
+                </select>
+                {override && (
+                  <button onClick={() => void update(null)}>
+                    <T>Restore defaults</T>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        }
+      />
+      {project && (
+        <ProjectDelegationSettings
+          title={project.title}
+          key={target}
+          environmentId={environmentId}
+          projectId={project.id}
+        />
+      )}
+    </>
+  );
+}
+
+function ProjectDelegationSettings({
+  title,
+  environmentId,
+  projectId,
+}: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  title: string;
+}) {
+  const gt = useGT();
+  const connected = useConnectedEnvironmentIds().includes(environmentId);
+  const readable = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const caps = useServerConfigs().get(environmentId)?.environment.capabilities;
+  if (
+    !connected ||
+    !readable ||
+    !caps?.projectCoordinator ||
+    !caps.projectPlanning ||
+    !caps.projectQueue
+  ) {
+    return (
+      <p className="px-4 py-3 text-sm text-muted-foreground">{gt`Delegation requires a connected project host with planning access.`}</p>
+    );
+  }
+  return (
+    <LiveDelegationSettings title={title} environmentId={environmentId} projectId={projectId} />
+  );
+}
+
+function LiveDelegationSettings({
+  title,
+  environmentId,
+  projectId,
+}: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+  title: string;
+}) {
+  const operate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const writable = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const registration = useAtomValue(
+    serverEnvironment.ownershipLive({ environmentId, input: { projectId } }),
+  );
+  const record = registration?._tag === "Success" ? registration.value : null;
+  const owner =
+    record?.registry === environmentId &&
+    record.owner === projectId &&
+    !record.pending &&
+    record.coordinator?.ready
+      ? record
+      : null;
+  const inbox = useProjectInbox(owner);
+  return (
+    <div className="border-t px-4 py-4 text-sm">
+      <h3 className="mb-2 font-medium">
+        <T>Delegation</T> · {title}
+      </h3>
+      {owner ? (
+        <>
+          <p className="mb-4 text-muted-foreground">
+            <T>
+              These settings apply to this project on every device. Change file and command
+              permissions in each thread’s composer.
+            </T>
+          </p>
+          <ProjectCapacity
+            state={owner}
+            load={inbox?.value?.workload}
+            integrations={inbox?.value?.integrations}
+            writable={operate && writable && !!inbox?.value}
+          />
+        </>
+      ) : (
+        <p className="text-muted-foreground">
+          <T>
+            Delegation is available on the project’s home device once the orchestrator is ready.
+          </T>
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -1,0 +1,243 @@
+@layer components {
+  .project-dashboard-body {
+    @apply flex min-h-0 flex-1 flex-col border-t;
+  }
+  .project-dashboard-chat {
+    @apply flex min-h-0 min-w-0 flex-col;
+    min-height: 18rem;
+  }
+  @container (width >= 42rem) {
+    .project-dashboard-body {
+      flex-direction: row;
+    }
+    .project-dashboard-chat {
+      min-height: 0;
+      width: clamp(21rem, var(--split), calc(100% - 18rem));
+    }
+  }
+  .project-action {
+    @apply rounded-md border bg-background px-2 py-1 font-medium text-foreground hover:bg-accent disabled:opacity-50;
+  }
+}
+
+@layer components {
+  /* Opaque tints: the hover actions inherit them to cover the title underneath. */
+  .project-thread-row[data-pinned="true"] {
+    background: color-mix(in srgb, var(--foreground) 5%, var(--background));
+  }
+  .project-thread-row[data-topic-group] {
+    @apply mt-1.5;
+    background: color-mix(in srgb, var(--muted) 50%, transparent);
+  }
+  .project-topic-child {
+    @apply relative border-s border-border;
+  }
+  .project-topic-child::before {
+    content: "";
+    @apply pointer-events-none absolute start-0 top-[1.125rem] w-2 border-t border-border;
+  }
+  .project-thread-row:hover {
+    background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  }
+  .project-control-pane {
+    @apply min-h-0 flex-1 overflow-y-auto px-4 pb-4 text-xs;
+  }
+}
+
+@layer components {
+  .dashboard-workspace {
+    @apply relative flex min-h-0 flex-1 overflow-hidden;
+  }
+  .dashboard-primary {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+  .dashboard-thread-list [data-selected="true"] {
+    background: color-mix(in srgb, var(--primary) 12%, var(--background));
+  }
+  .dashboard-thread-panel {
+    @apply relative flex min-h-0 min-w-0 shrink-0 flex-col border-l bg-background text-sm;
+    width: min(var(--panel-width), calc(100% - 42rem));
+  }
+  .dashboard-panel-header {
+    @apply flex shrink-0 items-center gap-0.5 border-b px-2 py-3;
+  }
+  .dashboard-panel-header button {
+    @apply flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-35;
+  }
+  .dashboard-panel-header button svg {
+    @apply size-4;
+  }
+  .dashboard-panel-grip {
+    @apply absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none hover:bg-muted-foreground/30 focus-visible:bg-primary;
+  }
+  .dashboard-workspace[data-expanded="true"] {
+    .dashboard-primary,
+    .dashboard-panel-grip {
+      display: none;
+    }
+    .dashboard-thread-panel {
+      width: 100%;
+      border: 0;
+    }
+  }
+  @container (width < 64rem) {
+    .dashboard-thread-panel {
+      @apply absolute inset-y-0 right-0 z-20 shadow-2xl;
+      width: 50%;
+    }
+    .dashboard-panel-grip {
+      display: none;
+    }
+  }
+  /* Cover the thread list on tablets without hiding the direct composer's send button. */
+  @container dashboard-shell (42rem <= width < 64rem) {
+    .dashboard-workspace[data-has-panel="true"] {
+      .dashboard-primary > header,
+      .project-dashboard-chat {
+        width: 50%;
+      }
+      .dashboard-thread-list,
+      .project-dashboard-body > [role="separator"] {
+        visibility: hidden;
+      }
+    }
+  }
+  @container (width < 42rem) {
+    .project-dashboard-chat {
+      flex: 1;
+      min-height: 15rem;
+    }
+    .dashboard-thread-list {
+      min-height: 22rem;
+    }
+    .project-dashboard-body {
+      overflow-y: auto;
+    }
+    .dashboard-thread-panel {
+      width: 100%;
+      border: 0;
+    }
+    .dashboard-panel-header .dashboard-panel-maximize {
+      display: none;
+    }
+    .dashboard-workspace[data-has-panel="true"] .dashboard-primary {
+      display: none;
+    }
+  }
+}
+
+@layer components {
+  .dashboard-workspace [data-chat-composer-surface]:focus-within {
+    outline: 1px solid color-mix(in srgb, var(--primary) 74%, transparent);
+    outline-offset: 2px;
+  }
+  .dashboard-chat-title::after {
+    content: "";
+    display: inline-block;
+    width: 0.45rem;
+    height: 0.45rem;
+    margin-inline-start: 0.35rem;
+    border-radius: 50%;
+    vertical-align: middle;
+  }
+  :is(.project-dashboard-chat, .dashboard-thread-panel):has(
+      [data-chat-composer-surface]:focus-within
+    )
+    .dashboard-chat-title::after {
+    background: var(--primary);
+  }
+  .project-dashboard-chat .dashboard-chat-title::after {
+    order: -1;
+    margin-inline-start: 0;
+  }
+}
+
+.topic-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+}
+.topic-actions button,
+.topic-editor button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  max-width: 100%;
+  padding: 0.3rem 0.45rem;
+  border-radius: 0.4rem;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.topic-actions button:hover,
+.topic-editor button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.topic-editor {
+  display: grid;
+  gap: 0.55rem;
+  max-height: 55%;
+  overflow: auto;
+  padding: 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  font-size: 0.8rem;
+}
+.project-control-pane .topic-editor {
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  background: none;
+  border: 0;
+}
+.topic-editor :is(input:not([type="checkbox"]), select) {
+  max-width: 100%;
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.4rem;
+  background: var(--background);
+  color: var(--foreground);
+}
+.topic-editor button {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.topic-editor :disabled {
+  opacity: 0.6;
+}
+
+@layer components {
+  .dashboard-thread-list {
+    container-type: inline-size;
+  }
+  .project-view-tabs {
+    @apply flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 text-xs;
+    scrollbar-width: thin;
+  }
+  .project-view-tabs > button {
+    @apply flex h-11 w-auto shrink-0 items-center gap-1.5 rounded-none border-b-2 border-transparent px-2 font-medium text-muted-foreground hover:bg-muted hover:text-foreground;
+  }
+  .project-view-tabs > button[aria-pressed="true"] {
+    @apply border-primary text-foreground;
+  }
+  .project-view-tabs svg {
+    @apply size-3.5;
+  }
+  @container (width < 28rem) {
+    .project-more-label {
+      display: none;
+    }
+    .project-view-tabs > button {
+      @apply px-1;
+    }
+  }
+  @container (width < 22rem) {
+    .project-view-tabs > button[aria-pressed] svg {
+      display: none;
+    }
+  }
+}
