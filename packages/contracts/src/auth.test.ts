@@ -10,10 +10,35 @@ import {
   authScopeResponse,
   AuthSessionState,
   sessionGrantsScope,
+  sessionHasLegacyPermissions,
 } from "./auth.ts";
 import { EnvironmentAuthInvalidError } from "./environmentHttp.ts";
 
 describe("authorization grants", () => {
+  it("recognizes limited peer sessions without expanding their permissions", () => {
+    for (const operate of [true, false]) {
+      const session = {
+        authenticated: true,
+        ...authScopeResponse(
+          operate ? ["orchestration:operate", "orchestration:read"] : ["orchestration:read"],
+        ),
+      };
+      expect(sessionHasLegacyPermissions(session)).toBe(false);
+      expect(sessionGrantsScope(session, "orchestration:operate")).toBe(operate);
+      expect(sessionGrantsScope(session, "filesystem:write")).toBe(false);
+      expect(sessionGrantsScope(session, "settings:write")).toBe(false);
+    }
+  });
+
+  it("keeps the migration warning for older broad grants", () => {
+    expect(
+      sessionHasLegacyPermissions({
+        authenticated: true,
+        ...authScopeResponse(["orchestration:read", "terminal:operate", "review:write"]),
+      }),
+    ).toBe(true);
+  });
+
   it("decodes legacy review credentials without offering them in new grants", () => {
     const decodeAuthEnvironmentScopes = Schema.decodeSync(AuthEnvironmentScopes);
 

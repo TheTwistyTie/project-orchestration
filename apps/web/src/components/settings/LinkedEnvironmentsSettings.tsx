@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   linkBackBlockLabel,
   linkBatchFailureLabel,
@@ -40,7 +40,8 @@ import {
   useLinkBackOffers,
   useLinkThroughRoutes,
 } from "~/state/peerLinks";
-import { useEnvironments } from "~/state/environments";
+import { readEnvironment, useEnvironments } from "~/state/environments";
+import { addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { useEnvironmentQuery } from "~/state/query";
 import {
   useEnvironmentScope,
@@ -304,6 +305,7 @@ export function LinkEnvironmentDialog({
   const setOpen = onOpenChange;
   // Named in the title: from the map, nothing else on screen says which machine is linking.
   const source = useEnvironment(environmentId);
+  const offerDesktop = useAtomSet(addEnvironmentPrefillAtom);
   const saved = useLinkableMachines(environmentId, open);
   const routes = useLinkThroughRoutes(environmentId, open);
   // Machines this app has no entry for are still pickable when one of its environments links
@@ -541,8 +543,23 @@ export function LinkEnvironmentDialog({
     if (result === null) return;
     if (result._tag === "Success") {
       const names = { source: source?.label ?? "", target: result.value.label };
+      const { environmentId: id, label, urls } = result.value;
+      const offer = !readEnvironment(id);
       toastManager.add({
         type: "success",
+        ...(offer
+          ? {
+              description: gt`Agents can use this link. Add the environment to browse its projects on this desktop.`,
+              timeout: 15000,
+              actionProps: {
+                children: gt`Add to desktop`,
+                onClick: () => {
+                  if (!readEnvironment(id))
+                    offerDesktop({ environmentId: id, label, host: urls[0] ?? null });
+                },
+              },
+            }
+          : {}),
         title:
           back?.kind === "linked"
             ? gt`Linked ${{ source: names.source }} and ${{ target: names.target }} both ways`

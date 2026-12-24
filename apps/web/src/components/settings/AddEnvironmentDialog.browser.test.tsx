@@ -106,6 +106,25 @@ describe("AddEnvironmentDialog", () => {
     expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({ expectedEnvironmentId: vm });
   });
 
+  it("preserves the agent link tunnel port and pins the desktop to the selected peer", async () => {
+    using _bridge = setup();
+    const vm = EnvironmentId.make("vm");
+    await using _screen = await render(
+      <Owner prefill={{ environmentId: vm, label: "vm", host: "http://127.0.0.1:39753" }} />,
+    );
+
+    await userEvent.fill(page.getByPlaceholder("PAIRCODE"), "PAIRCODE");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+
+    await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
+    expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({
+      expectedEnvironmentId: vm,
+      host: "http://127.0.0.1:39753",
+    });
+  });
+
   it("connects over SSH to a machine chosen elsewhere only if it answers as that machine", async () => {
     using _bridge = setup();
     const vm = EnvironmentId.make("vm");

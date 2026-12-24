@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.3) · [Build Horizon Studio](horizon/README.md)
+[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.4) · [Build Horizon Studio](horizon/README.md)
 
 **Before trying the beta** — Windows is unsigned. The Apple silicon app is Developer ID signed and notarized by Apple. Start with a disposable project and review the Auto permission default before sending your first message.
 
@@ -151,14 +151,16 @@ All your projects in one place, with search, favorites and compact tiles. Start 
 
 ## Using two computers
 
-Install Horizon Studio beta 3 on both machines. Sharing stays off until enabled. Administrator policies still apply.
+Install Horizon Studio beta 4 on both machines. Sharing stays off until enabled. Administrator policies still apply.
 
 1. On the host, open **Settings → Sharing & access**. Choose a private connection method. For a tailnet, enable Tailscale HTTPS and wait for its address. Check for existing Serve routes before changing the configuration.
 2. Under **Authorized clients**, create a link. On the other computer, use **Add environment** with the host address and temporary pairing code.
 3. To let agents work across devices, link the environments in Settings. Start with read-only access and verify the host shown on each thread.
 4. Test with a disposable checkout. Linking does not copy a repository. For parallel edits, use separate checkouts and branches, then review the changes before merging.
 
-Windows and Apple silicon have been paired in both directions over private SSH with Auto access. Live multi-device edits and merge recovery are still experimental.
+An agent link lets agents contact the other computer. Choose **Add to desktop** in the sidebar to browse that computer’s projects. The sidebar shows desktop availability and the agent link’s status and access level separately.
+
+**Current limits** — Registered projects cannot dispatch workers to another machine. Auto links allow task operations, but creating a remote project or cloning a repository requires additional permissions. Live multi-device edits and merge recovery are experimental.
 
 ## Try it
 

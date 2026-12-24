@@ -1,4 +1,4 @@
-# Building Horizon Studio 0.2.0-beta.3
+# Building Horizon Studio 0.2.0-beta.4
 
 Use a fresh, disposable checkout. The release preparation step changes source strings, the Electron identity and web assets in that checkout. The development checkout keeps its existing profile and test fixtures.
 

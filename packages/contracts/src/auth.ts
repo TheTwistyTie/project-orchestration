@@ -144,6 +144,15 @@ export function sessionGrantsScope(
 
 export function sessionHasLegacyPermissions(session: SessionGrantInput): boolean {
   const permissions = session.permissions;
+  // Modern read-only and task-only pairings intentionally grant just these scopes.
+  // Their names alone provide no evidence that the connection needs migration.
+  if (
+    permissions?.every(
+      (scope) => scope === AuthOrchestrationReadScope || scope === AuthOrchestrationOperateScope,
+    )
+  ) {
+    return false;
+  }
   return (
     session.authenticated &&
     permissions !== undefined &&

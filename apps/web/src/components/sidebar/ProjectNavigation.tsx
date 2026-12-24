@@ -1,3 +1,11 @@
+import { useAtomSet } from "@effect/atom-react";
+import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import * as DateTime from "effect/DateTime";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { addEnvironmentPrefillAtom } from "../../state/linkedThreadView";
+import { peerLinkEnvironment, usePeerLinkHosts } from "../../state/peerLinks";
+import { useEnvironmentQuery } from "../../state/query";
+import { accessConfig } from "../auth/ConnectAgentSurface";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -5,8 +13,8 @@ import { dashboardActivity, needsAttention, workspaceKey } from "../../projectDa
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { Link, useParams } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { T, useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,
   ClockIcon,
@@ -15,6 +23,7 @@ import {
   ArrowUpIcon,
   ArrowDownIcon,
   MonitorIcon,
+  RefreshCwIcon,
   PlusIcon,
   Settings2Icon,
   StarIcon,
@@ -25,6 +34,7 @@ import type { SidebarProjectSnapshot as Group } from "../../sidebarProjectGroupi
 import { useConnectionDiagnosis } from "../settings/ConnectionDiagnosisDetails";
 import {
   useEnvironment,
+  usePrimaryEnvironmentId,
   type EnvironmentPresentation,
   useConnectedEnvironmentIds,
 } from "../../state/environments";
@@ -92,6 +102,35 @@ export function ProjectNavigation(p: Props) {
   const params = useParams({ strict: false });
   const [inbox, setInbox] = useState(false);
   const connected = useConnectedEnvironmentIds();
+  const primary = usePrimaryEnvironmentId();
+  const canList = usePeerLinkHosts().some((host) => host.environmentId === primary);
+  const peers = useEnvironmentQuery(
+    primary && canList ? peerLinkEnvironment.list({ environmentId: primary, input: {} }) : null,
+  );
+  const links = peers.data?.links ?? [];
+  const now = useNowMinute();
+  const m = useMessages();
+  const navigate = useNavigate();
+  const setPrefill = useAtomSet(addEnvironmentPrefillAtom);
+  const agentStatus = (id: EnvironmentId) => {
+    const link = links.find((item) => item.environmentId === id);
+    if (!link) return null;
+    const health = peerLinkHealth(link, DateTime.makeUnsafe(now));
+    const state = peers.error
+      ? gt`Unknown`
+      : health.kind === "reachable"
+        ? gt`Online`
+        : health.kind === "expired"
+          ? gt`Expired`
+          : health.kind === "failing"
+            ? gt`Error`
+            : gt`Offline`;
+    return (
+      <span className="block text-xs text-muted-foreground">
+        {gt`Agent link · ${{ state }} · ${{ access: m(accessConfig[link.access].label) }}`}
+      </span>
+    );
+  };
   const active = p.threads.filter((t) => !t.archivedAt);
   const pending = active.filter(needsAttention);
   const [limit, setLimit] = useLocalStorage("t3:dashboard:recent-limit", 5, Schema.Number);
@@ -357,6 +396,17 @@ export function ProjectNavigation(p: Props) {
       <section>
         <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">
           <T>Environments</T>
+          {canList && (
+            <button
+              type="button"
+              className="float-right hover:text-foreground"
+              aria-label={gt`Refresh agent links`}
+              disabled={peers.isPending}
+              onClick={() => peers.refresh()}
+            >
+              <RefreshCwIcon className="size-3.5" />
+            </button>
+          )}
         </h2>
         {[...p.labels].map(([id, label]) => (
           <label key={id} className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-muted">
@@ -370,6 +420,7 @@ export function ProjectNavigation(p: Props) {
                   <DeviceStatus id={id} />
                 )}
               </span>
+              {agentStatus(id)}
             </span>
             <input
               aria-label={label}
@@ -384,6 +435,38 @@ export function ProjectNavigation(p: Props) {
             />
           </label>
         ))}
+        {links
+          .filter((link) => !p.labels.has(link.environmentId))
+          .map((link) => (
+            <button
+              type="button"
+              key={link.environmentId}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-muted"
+              onClick={() => {
+                setPrefill({
+                  environmentId: link.environmentId,
+                  label: link.label,
+                  host: link.urls[0] ?? null,
+                });
+                void navigate({ to: "/settings/connections" });
+              }}
+            >
+              <MonitorIcon className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{link.label}</span>
+                {agentStatus(link.environmentId)}
+                <span className="block text-xs text-primary">
+                  <T>Add to desktop</T>
+                </span>
+              </span>
+              <PlusIcon className="size-4 shrink-0" />
+            </button>
+          ))}
+        {peers.error && (
+          <span className="block px-2 text-xs text-muted-foreground">
+            <T>Could not refresh agent links</T>
+          </span>
+        )}
       </section>
       {import.meta.env.DEV && (
         <button
