@@ -157,7 +157,7 @@ function PlanItem({
               facts={[
                 [
                   gt`Type`,
-                  `${plan.kind === "persistent" ? gt`Persistent topic` : gt`Task`} · P${plan.priority}`,
+                  `${plan.kind === "persistent" ? gt`Persistent topic` : gt`Task`} · ${{ 2: gt`Critical`, 3: gt`High`, 4: gt`Normal`, 5: gt`Low` }[plan.priority]}`,
                 ],
                 [
                   gt`Prerequisites`,

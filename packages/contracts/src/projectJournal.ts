@@ -248,6 +248,7 @@ export const ProjectQueueSnapshot = Schema.Struct({
             }),
           ),
         ),
+        firstStartedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
         childBlocked: Schema.Boolean,
         archived: Schema.Boolean,
         issues: Schema.Array(Schema.String),

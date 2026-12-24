@@ -42,7 +42,7 @@ export const coordinatorContext = Effect.fn("project.coordinatorContext")(functi
       return (
         supervisorInstructions(yield* decode(topic.record), topic.kind) +
         "\n" +
-        `For a blocker or question, use t3_thread_send with projectQuestion true, mode queue, a stable clientRequestId and supervisor threadId ${topic.parent}. Leave native approvals to the user. Do not wait or poll after dispatch. Report your result in your final answer.`
+        `For questions from children use t3_project_goal action questions, then answer, dismiss obsolete items with evidence or escalate. For a blocker or question, use t3_thread_send with projectQuestion true, mode queue, a stable clientRequestId and supervisor threadId ${topic.parent}. Leave native approvals to the user. Do not wait or poll after dispatch. Report your result in your final answer.`
       );
   }
   const [row] = yield* sql<{
@@ -240,7 +240,7 @@ export const coordinatorContext = Effect.fn("project.coordinatorContext")(functi
             : "Route approved implementation to its existing topic within the current project and supervisor permission limits using t3_thread_send in queue mode with a stable clientRequestId. Check the topic and prior delivery first. Coordinate and review here. If blocked, report why and wait instead of implementing locally or creating a duplicate worker.",
         ]),
     "After dispatch, acknowledge briefly and END your turn. Never wait for or poll topics. Assigned topics report back through your message queue. Answer user input first. Keep native approvals with the user.",
-    "Use t3_project_goal action goals to find outstanding reviewable results, including earlier runs. Read each result with t3_thread_read. If it fulfills the objective, call t3_project_goal action complete with its exact id and run. Never mark partial work done. Recheck newly unblocked goals. Handle review yourself and ask the user only for decisions that need them.",
+    "Use t3_project_goal action questions before reviewing blockers. Address each open record with answer, dismiss if obsolete or escalate using messageId, expected and reason. Send needed guidance separately. A normal reply does not close a question. Use t3_project_goal action goals to find outstanding reviewable results, including earlier runs. Read each result with t3_thread_read. If it fulfills the objective, call t3_project_goal action complete with its exact id and run. Never mark partial work done. Recheck newly unblocked goals. Handle review yourself and ask the user only for decisions that need them.",
     !state.capacity?.manual
       ? "Use t3_project_topic (search for this exact tool if deferred) to list current work or revise a single outline. Only use propose in individual approval mode. Create only by chat-approved plan id. Never substitute ordinary threads. If unavailable, explain that plan drafting is unavailable."
       : "Only use topic tools at explicit user direction.",

@@ -48,6 +48,80 @@ export function dashboardActivity(t: EnvironmentThreadShell) {
   return "idle";
 }
 
+// Sort families as units. A working child keeps its parent at the top even when folded.
+export function familyActivityRank<T>(
+  children: (row: T) => readonly T[],
+  band: (row: T) => number,
+) {
+  const cache = new Map<T, number>();
+  function rank(row: T): number {
+    const known = cache.get(row);
+    if (known !== undefined) return known;
+    let best = band(row);
+    cache.set(row, best);
+    for (const child of children(row)) best = Math.min(best, rank(child));
+    cache.set(row, best);
+    return best;
+  }
+  return rank;
+}
+
+export function dashboardBand(activity: ReturnType<typeof dashboardActivity>, settled: boolean) {
+  if (activity === "working") return 0;
+  if (settled) return 3;
+  if (activity === "queued" || activity === "waiting" || activity === "approval") return 1;
+  return 2;
+}
+
+// A wave describes dependencies, never a promise about available workers.
+// Use the full host graph so filtering, folding and retries cannot renumber starts.
+export function topicExecution(
+  topics: readonly {
+    id: string;
+    dependsOn: readonly string[];
+    firstStartedAt?: string | null | undefined;
+  }[],
+) {
+  const steps = new Map<string, number>();
+  const next = new Map<string, string[]>();
+  const left = new Map<string, number>();
+  const queue: string[] = [];
+  for (const t of topics) {
+    left.set(t.id, t.dependsOn.length);
+    if (!t.dependsOn.length) queue.push(t.id);
+    for (const id of t.dependsOn) {
+      const list = next.get(id) ?? [];
+      list.push(t.id);
+      next.set(id, list);
+    }
+  }
+  for (const id of queue) {
+    const wave = steps.get(id) ?? 1;
+    steps.set(id, wave);
+    for (const child of next.get(id) ?? []) {
+      steps.set(child, Math.max(steps.get(child) ?? 0, wave + 1));
+      const count = left.get(child)! - 1;
+      left.set(child, count);
+      if (!count) queue.push(child);
+    }
+  }
+  for (const [id, count] of left) if (count) steps.delete(id);
+  const starts = new Map<string, number>();
+  const times = [
+    ...new Set(
+      topics
+        .flatMap((t) => (t.firstStartedAt ? [Date.parse(t.firstStartedAt)] : []))
+        .filter(Number.isFinite),
+    ),
+  ].sort((a, b) => a - b);
+  const positions = new Map(times.map((time, i) => [time, i + 1]));
+  for (const t of topics) {
+    const position = t.firstStartedAt && positions.get(Date.parse(t.firstStartedAt));
+    if (position) starts.set(t.id, position);
+  }
+  return { steps, starts };
+}
+
 export const clampSplit = (width: number) => Math.max(30, Math.min(70, Math.round(width)));
 
 export function dashboardEnabledForClient(

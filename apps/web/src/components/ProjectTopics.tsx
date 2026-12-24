@@ -16,7 +16,7 @@ import { T, part, plural, useGT } from "gt-react";
 import { ChevronRightIcon, PencilIcon } from "lucide-react";
 import { useState, useRef, type ReactNode } from "react";
 import { useLocalStorage } from "../hooks/useLocalStorage";
-import { workspaceKey } from "../projectDashboard";
+import { familyActivityRank, topicExecution, workspaceKey } from "../projectDashboard";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 
@@ -61,6 +61,8 @@ type Props = {
   writable: boolean;
   all: readonly Thread[];
   visible: readonly Thread[];
+  firstStart: (id: ThreadId) => string | null | undefined;
+  band: (t: Thread) => number;
   filtered: boolean;
   attention: (t: Thread) => boolean;
   render: (t: Thread, slots: ThreadRowSlots) => ReactNode;
@@ -96,6 +98,8 @@ export function ProjectTopics({
   writable,
   all,
   visible,
+  firstStart,
+  band,
   filtered,
   attention,
   render,
@@ -121,6 +125,12 @@ export function ProjectTopics({
   const registry = new Map(all.filter(local).map((t) => [t.id, t]));
   const coordinator = state.coordinator?.threadId;
   const rows = new Map(state.topics?.rows.map((r) => [r.id, r]));
+  const { steps, starts } = topicExecution(
+    [...rows.values()]
+      .filter((r) => r.kind)
+      .map((r) => ({ ...r, firstStartedAt: firstStart(r.id) })),
+  );
+  const step = (t: Thread) => (local(t) ? (steps.get(t.id) ?? Infinity) : Infinity);
   const topics = [...rows.values()].filter((r) => r.kind && registry.has(r.id));
   const name = (id: ThreadId | null) =>
     !id ? gt`Unassigned` : (registry.get(id)?.title ?? gt`Unavailable thread`);
@@ -238,6 +248,8 @@ export function ProjectTopics({
       setBusy(false);
     }
   }
+  const [filteredFolds, setFilteredFolds] = useState<string[]>([]);
+  const folds = filtered ? filteredFolds : collapsed;
   const children = new Map<string, Thread[]>();
   const keys = new Set(visible.map((t) => workspaceKey(t.environmentId, t.id)));
   const roots: Thread[] = [];
@@ -255,10 +267,9 @@ export function ProjectTopics({
     if (visited.has(key)) return;
     visited.add(key);
     const nested = children.get(key) ?? [];
-    const folded = !filtered && collapsed.includes(key);
+    const folded = nested.length > 0 && folds.includes(key);
     flat.push({ t, key, depth, count: nested.length, folded });
-    if (!folded)
-      for (const child of nested.sort((a, b) => priority(a) - priority(b))) visit(child, depth + 1);
+    if (!folded) for (const child of nested.sort(compare)) visit(child, depth + 1);
   }
   // A tree floats up when anything inside it needs a person, so folding never hides that.
   const urgent = new Map<string, boolean>();
@@ -271,9 +282,16 @@ export function ProjectTopics({
     urgent.set(key, result);
     return result;
   }
-  const rank = (t: Thread) =>
-    (needsPerson(t) ? 0 : 10) + (local(t) && rows.get(t.id)?.kind ? priority(t) : 6);
-  for (const t of roots.sort((a, b) => rank(a) - rank(b))) visit(t, 0);
+  const familyBand = familyActivityRank<Thread>(
+    (t) => children.get(workspaceKey(t.environmentId, t.id)) ?? [],
+    band,
+  );
+  const compare = (a: Thread, b: Thread) =>
+    familyBand(a) - familyBand(b) ||
+    Number(needsPerson(b)) - Number(needsPerson(a)) ||
+    step(a) - step(b) ||
+    priority(a) - priority(b);
+  for (const t of roots.sort(compare)) visit(t, 0);
   const target = editor?.parent ?? coordinator;
   const destination = target ? registry.get(target) : undefined;
   const stale = editor && editor.basis !== basis;
@@ -604,7 +622,7 @@ export function ProjectTopics({
                     </option>
                   </select>
                   <select
-                    aria-label={gt`Priority`}
+                    aria-label={gt`Importance`}
                     value={editor.priority}
                     onChange={(e) =>
                       edit({
@@ -615,7 +633,7 @@ export function ProjectTopics({
                   >
                     {priorityOptions.map((n) => (
                       <option key={n} value={n}>
-                        P{n} · {priorityNames[n]}
+                        {priorityNames[n]}
                       </option>
                     ))}
                   </select>
@@ -685,12 +703,12 @@ export function ProjectTopics({
             const orphaned = r && (!assigned || !registry.has(assigned));
             return (
               <div
-                style={{ marginInlineStart: Math.min(depth, 4) * 14 }}
+                style={{ marginInlineStart: Math.min(depth, 4) * 20 }}
                 className={depth ? "project-topic-child" : ""}
               >
                 {render(t, {
                   group:
-                    count || r?.kind === "persistent"
+                    count || r?.kind
                       ? {
                           count,
                           label: gt`${plural({ count }, { one: part`${{ count }} subthread`, other: part`${{ count }} subthreads` })}`,
@@ -714,12 +732,14 @@ export function ProjectTopics({
                   ) : count > 0 ? (
                     <button
                       type="button"
-                      disabled={filtered}
+
                       className="flex size-6 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       aria-label={(folded ? gt`Expand` : gt`Collapse`) + " " + t.title}
                       aria-expanded={!folded}
                       onClick={() =>
-                        collapse(folded ? collapsed.filter((i) => i !== key) : [...collapsed, key])
+                        (filtered ? setFilteredFolds : collapse)(
+                          folded ? folds.filter((i) => i !== key) : [...folds, key],
+                        )
                       }
                     >
                       <ChevronRightIcon className={folded ? "size-3.5" : "size-3.5 rotate-90"} />
@@ -728,10 +748,32 @@ export function ProjectTopics({
                   priority: r?.kind
                     ? {
                         level: r.priority,
-                        label: gt`Priority ${{ level: r.priority }} · ${{ name: priorityNames[r.priority] }}`,
+                        name: priorityNames[r.priority],
+                        label: gt`Importance: ${{ name: priorityNames[r.priority] }}`,
                       }
                     : undefined,
-                  meta: [folded && !attention(t) && needsPerson(t) ? gt`Needs attention` : ""],
+                  meta: [
+                    r?.kind === "persistent"
+                      ? gt`Persistent topic`
+                      : r?.kind
+                        ? gt`Task topic`
+                        : depth
+                          ? gt`Subthread`
+                          : t.lineage?.relationshipToParent === "subagent"
+                            ? t.lineage.parentThreadId === coordinator
+                              ? gt`Orchestrator worker`
+                              : gt`Subagent of ${{ parentName: name(t.lineage.parentThreadId) }}`
+                            : gt`Thread`,
+                    r?.kind && starts.has(t.id)
+                      ? gt`Started #${{ position: starts.get(t.id)! }}`
+                      : r?.kind && steps.has(t.id) && !t.latestRun
+                        ? gt`Planned wave ${{ wave: steps.get(t.id)! }}`
+                        : "",
+                    folded && (children.get(key) ?? []).some((c) => familyBand(c) === 0)
+                      ? gt`Subthread working`
+                      : "",
+                    folded && !attention(t) && needsPerson(t) ? gt`Needs attention` : "",
+                  ],
                   actions: canEdit && (
                     <Button
                       type="button"

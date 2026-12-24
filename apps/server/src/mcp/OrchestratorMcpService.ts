@@ -2839,7 +2839,7 @@ const make = Effect.gen(function* () {
     projectTopic: Effect.fn("OrchestratorMcpService.projectTopic")(function* (scope, input) {
       const { parent } = yield* loadThreadCaller(
         scope,
-        input.action === "goals" || input.action === "complete"
+        !["list", "outline", "propose", "create"].includes(input.action)
           ? "t3_project_goal"
           : "t3_project_topic",
       );

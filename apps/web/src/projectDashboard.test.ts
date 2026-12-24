@@ -11,6 +11,9 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  topicExecution,
+  dashboardBand,
+  familyActivityRank,
   orderDashboardRows,
   dashboardPreferenceKey,
   emptyPanelHistory,
@@ -251,4 +254,37 @@ it("sorts the filtered list without rearranging the pinned source", () => {
 it("isolates dashboard preferences across projects and hosts with similar keys", () => {
   expect(dashboardPreferenceKey("a:b", "c")).not.toBe(dashboardPreferenceKey("a", "b:c"));
   expect(dashboardPreferenceKey("pc", "one")).not.toBe(dashboardPreferenceKey("mac", "one"));
+});
+
+describe("thread list activity", () => {
+  it("keeps direct workers above queued topics and settled work last", () => {
+    expect(
+      ["completed", "queued", "working", "idle", "waiting"].map((a) =>
+        dashboardBand(a as Parameters<typeof dashboardBand>[0], a === "completed"),
+      ),
+    ).toEqual([3, 1, 0, 2, 1]);
+  });
+  it("promotes a folded tree when a grandchild is working", () => {
+    const tree: Record<string, string[]> = { topic: ["child"], child: ["worker"] };
+    const rank = familyActivityRank<string>(
+      (id) => tree[id] ?? [],
+      (id) => (id === "worker" ? 0 : 1),
+    );
+    expect(rank("topic")).toBe(0);
+    expect(rank("child")).toBe(0);
+    expect(rank("other")).toBe(1);
+  });
+});
+
+it("distinguishes actual starts from parallel planned waves and unknown prerequisites", () => {
+  const { starts, steps } = topicExecution([
+    { id: "late", dependsOn: [], firstStartedAt: "2026-01-01T11:00:00Z" },
+    { id: "first", dependsOn: [], firstStartedAt: "2026-01-01T10:00:00Z" },
+    { id: "tie", dependsOn: [], firstStartedAt: "2026-01-01T10:00:00Z" },
+    { id: "second", dependsOn: ["late", "first"] },
+    { id: "final", dependsOn: ["second", "late"] },
+    { id: "unknown", dependsOn: ["missing", "first"] },
+  ]);
+  expect(Object.fromEntries(starts)).toEqual({ first: 1, tie: 1, late: 2 });
+  expect(Object.fromEntries(steps)).toEqual({ first: 1, tie: 1, late: 1, second: 2, final: 3 });
 });

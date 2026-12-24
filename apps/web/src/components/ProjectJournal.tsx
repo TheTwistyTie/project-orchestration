@@ -78,7 +78,7 @@ export function ProjectJournal({
   const [inbox, setInbox] = useState<boolean | null>(null);
   const [responseTo, respond] = useState<{ sequence: number; text: string }>();
   const [more, paginate] = useState(false);
-  async function submit(operation: Operation) {
+  async function submit(operation: Operation, preferHuman = false): Promise<void> {
     if (lock.current) return;
     lock.current = true;
     setPending(true);
@@ -102,6 +102,10 @@ export function ProjectJournal({
       });
       if (response._tag === "Failure") throw squashAtomCommandFailure(response);
       const page = response.value;
+      if (preferHuman && !page.length) {
+        lock.current = false;
+        return await submit({ type: "inbox", human: false });
+      }
       if (operation.type === "list" || operation.type === "inbox") {
         setHistory(operation.type === "inbox" || !!operation.questions);
         setInbox(operation.type === "inbox" ? operation.human : null);
@@ -137,7 +141,7 @@ export function ProjectJournal({
       setPending(false);
     }
   }
-  const loadInbox = useEffectEvent(() => void submit({ type: "inbox", human: true }));
+  const loadInbox = useEffectEvent(() => void submit({ type: "inbox", human: true }, true));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening this section is the request to read the human inbox from the host
   useEffect(() => {
     if (!questions) return;

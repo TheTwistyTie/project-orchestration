@@ -1072,19 +1072,62 @@ it.effect("asks each parent before one human escalation and closes once across r
     );
     assert.isTrue(yield* Effect.isFailure(collision));
     assert.deepEqual(yield* record, [q]);
-    yield* service.journal(
-      {
-        ...ref,
-        operation: {
-          type: "dismiss",
-          messageId: q!.messageId,
-          expected: q!.sequence,
-          id: "dismiss-agent",
-          reason: "fixture",
-        },
-      },
-      { actor: "operator", device: "desktop" },
+    const resolve = (
+      caller: ThreadId,
+      input: typeof import("./CoordinatorTopics.ts").GoalInput.Type,
+    ) =>
+      coordinatorTopics(sql, registry, home, caller, input, () =>
+        Effect.die("must never dispatch work"),
+      );
+    const mine = yield* resolve(parent, { action: "questions" });
+    assert.deepEqual("questions" in mine && mine.questions?.map((item) => item.expected), [
+      q!.sequence,
+    ]);
+    const hidden = yield* resolve(root, { action: "questions" });
+    assert.deepEqual("questions" in hidden && hidden.questions, []);
+    const close = {
+      action: "dismiss",
+      messageId: q!.messageId,
+      expected: q!.sequence,
+      reason: "superseded by the merged fix",
+    } as const;
+    yield* Effect.flip(resolve(root, close));
+    yield* Effect.flip(resolve(child, close));
+    yield* Effect.flip(resolve(parent, { ...close, reason: " " }));
+    yield* Effect.flip(resolve(parent, { ...close, expected: q!.sequence + 1 }));
+    const closed = yield* resolve(parent, close);
+    assert.deepEqual(closed, { goals: [], recorded: "dismiss" });
+    assert.deepEqual(yield* resolve(parent, close), closed);
+    yield* Effect.flip(resolve(parent, { ...close, action: "answer" }));
+    const another = yield* prepareQuestion(
+      sql,
+      registry,
+      home,
+      child,
+      parent,
+      "review status?",
+      "second-agent",
     );
+    const [second] = yield* another;
+    const escalate = {
+      action: "escalate",
+      messageId: second!.messageId,
+      expected: second!.sequence,
+      reason: "review requested",
+    } as const;
+    yield* resolve(parent, escalate);
+    const forwarded = yield* resolve(root, { action: "questions" });
+    assert.isTrue("questions" in forwarded);
+    if ("questions" in forwarded) {
+      const answer = {
+        ...escalate,
+        action: "answer",
+        expected: forwarded.questions![0]!.expected,
+        reason: "review completed",
+      } as const;
+      yield* Effect.flip(resolve(parent, answer));
+      yield* resolve(root, answer);
+    }
     const operator = { actor: "desktop", device: "test" };
     const run = (operation: Parameters<typeof service.journal>[0]["operation"]) =>
       makeProjectOwnership(sql, registry, directory()).journal({ ...ref, operation }, operator);
@@ -1111,6 +1154,7 @@ it.effect("asks each parent before one human escalation and closes once across r
     assert.equal((yield* run({ type: "inbox", human: false })).length, 1);
     const [human] = yield* run({ ...forward, id: "hop2", expected: atRoot!.sequence });
     assert.equal(human?.recipient, null);
+    yield* Effect.flip(resolve(root, { ...close, messageId: "q", expected: human!.sequence }));
     assert.deepEqual(human?.path, [child, parent, root]);
     assert.deepEqual(yield* run({ type: "inbox", human: true }), [human]);
     assert.equal((yield* run({ type: "inbox", human: false })).length, 0);

@@ -1,7 +1,7 @@
 from pathlib import Path
 import shutil,re,json
 root=Path.cwd()
-app=root.parent/'hz-stage2'
+app=root.parent/'hz-stage3'
 app.mkdir()
 for component,out in [('desktop','dist-electron'),('server','dist'),('web','dist')]:
  dest=app/'apps'/component/out if component!='web' else app/'apps/server/dist/client'
@@ -9,7 +9,7 @@ for component,out in [('desktop','dist-electron'),('server','dist'),('web','dist
 for name in ['boot.cjs','recycle.cjs']:shutil.copyfile(root/'horizon'/name,app/name)
 shutil.copyfile('LICENSE',app/'LICENSE')
 shutil.copytree('third-party-licenses',app/'third-party-licenses')
-(app/'package.json').write_text(json.dumps(dict(name='horizon-studio',productName='Horizon Studio',main='boot.cjs',version='0.2.0-beta.2')))
+(app/'package.json').write_text(json.dumps(dict(name='horizon-studio',productName='Horizon Studio',main='boot.cjs',version='0.2.0-beta.3')))
 def replace(p,a,b):
  s=p.read_text('utf8');assert s.count(a)==1,a;p.write_text(s.replace(a,b),'utf8')
 d=app/'apps/desktop/dist-electron'

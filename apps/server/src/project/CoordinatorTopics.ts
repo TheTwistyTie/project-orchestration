@@ -1,4 +1,5 @@
 import {
+  NonNegativeInt,
   ThreadId,
   ProjectOwnershipError,
   ProjectAutoTarget,
@@ -18,11 +19,28 @@ import { oversight } from "./ProjectOversight.ts";
 import { evaluateObjectives } from "./ProjectObjectives.ts";
 
 export const GoalInput = Schema.Struct({
-  action: Schema.Literals(["goals", "complete"]),
+  action: Schema.Literals(["goals", "complete", "questions", "answer", "dismiss", "escalate"]),
+  messageId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  expected: Schema.optionalKey(NonNegativeInt),
+  before: Schema.optionalKey(NonNegativeInt),
+  reason: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(1200))),
   id: Schema.optionalKey(ThreadId),
   run: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export const GoalOutput = Schema.Struct({
+  questions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        messageId: Schema.String,
+        expected: NonNegativeInt,
+        sender: Schema.NullOr(ThreadId),
+        text: Schema.String,
+        reason: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+  nextBefore: Schema.optionalKey(NonNegativeInt),
+  recorded: Schema.optionalKey(Schema.String),
   goals: Schema.Array(
     Schema.Struct({
       id: ThreadId,
@@ -75,6 +93,64 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E, P 
   const service = makeProjectOwnership(sql, registry, Effect.succeed({}));
   const state = yield* service.read(projectId);
   if (
+    state &&
+    state.registry === registry &&
+    state.members.includes(projectId) &&
+    state.coordinator?.ready &&
+    !state.pending &&
+    (input.action === "questions" ||
+      input.action === "answer" ||
+      input.action === "dismiss" ||
+      input.action === "escalate")
+  ) {
+    const scope = { registry, projectId: state.owner, logicalId: state.logicalId };
+    const actor = { actor: "agent:" + caller, device: registry };
+    if (input.action === "questions") {
+      const page = yield* service.journal(
+        {
+          ...scope,
+          operation: {
+            type: "inbox",
+            human: false,
+            ...(input.before === undefined ? {} : { before: input.before }),
+          },
+        },
+        actor,
+        undefined,
+        caller,
+      );
+      return {
+        goals: [],
+        questions: page.map((q) => ({
+          messageId: q.messageId,
+          expected: q.sequence,
+          sender: q.sender,
+          text: q.text,
+          ...(q.reason ? { reason: q.reason } : {}),
+        })),
+        ...(page.length === 10 ? { nextBefore: page[9]!.sequence } : {}),
+      };
+    }
+    if (!input.messageId || !input.expected || !input.reason?.trim())
+      return yield* deny("Supply messageId, expected and a reason from your review.");
+    const [entry] = yield* service.journal(
+      {
+        ...scope,
+        operation: {
+          type: input.action,
+          id: "supervisor-resolution-" + input.expected,
+          messageId: input.messageId,
+          expected: input.expected,
+          reason: input.reason,
+        },
+      },
+      actor,
+      undefined,
+      caller,
+    );
+    return { goals: [], recorded: entry!.kind };
+  }
+  if (
     !state ||
     state.owner !== projectId ||
     state.pending ||
@@ -111,6 +187,13 @@ export const coordinatorTopics = Effect.fn("coordinatorTopics")(function* <E, P 
     }
     return { goals: [{ ...goal, done: true, reviewable: false }] };
   }
+  if (
+    input.action === "questions" ||
+    input.action === "answer" ||
+    input.action === "dismiss" ||
+    input.action === "escalate"
+  )
+    return yield* deny("Unavailable supervisor.");
   const summarize = ({
     id,
     title,

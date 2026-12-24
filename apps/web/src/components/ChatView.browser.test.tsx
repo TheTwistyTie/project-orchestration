@@ -1498,7 +1498,14 @@ it("dashboard input follows the active editor across dock changes", async () => 
         },
       ],
       objectives: [{ id: topic.id, accepted: false, ready: false, canAccept: false, blockers: [] }],
-      receipts: [{ id: topic.id, message: "question/simulation", status: "Unconfirmed" }],
+      receipts: [
+        { id: topic.id, message: "question/simulation", status: "Unconfirmed" },
+        {
+          id: topic.id,
+          message: "question/historical",
+          status: "Answered → " + coordinator.id + " · permission r3",
+        },
+      ],
       rows: [
         {
           id: topic.id,
@@ -1721,9 +1728,17 @@ it("dashboard input follows the active editor across dock changes", async () => 
     .getByRole("navigation", { name: "Project views" })
     .getByRole("button", { name: "Queue", exact: true })
     .click();
-  await expect.element(page.getByText(/Unconfirmed · question/)).toBeVisible();
-  await expect.element(page.getByText(/Oldest unheld/)).toBeVisible();
-  await expect.element(page.getByText(/long waits/)).toBeVisible();
+  await expect.element(page.getByText("Unconfirmed", { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Oldest waiting/)).toBeVisible();
+  await expect.element(page.getByText("3 messages waiting")).toBeVisible();
+  await expect.element(page.getByText(/1 delayed/)).toBeVisible();
+  await expect.element(page.getByText("Answered", { exact: true })).not.toBeVisible();
+  await page.getByText("Recent deliveries").click();
+  await expect.element(page.getByText("Answered", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Question · Orchestrator", { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/permission r3|question\/historical/)).toHaveLength(0);
+  await page.getByRole("button", { name: "Queue settings" }).click();
+  await expect.element(page.getByRole("combobox", { name: /Raise agent message/ })).toBeVisible();
   await backToThreads();
   await openControls(/^Project settings/);
   await userEvent.click(
@@ -2296,7 +2311,9 @@ it("dashboard groups related threads and preserves sibling priority when folded"
   await expect.element(page.getByText("Pine silhouettes", { exact: true })).toBeVisible();
   await toggle("Collapse Landscape generation").click();
   await expect.element(page.getByText("Seeded terrain", { exact: true })).toHaveLength(0);
-  await expect.element(page.getByText("Needs attention", { exact: true })).toBeVisible();
+  expect(titles().find((text) => text?.includes("Landscape generation"))).toContain(
+    "Needs attention",
+  );
   await toggle("Expand Landscape generation").click();
   await page.getByText("Seeded terrain", { exact: true }).click();
   await expect.element(toggle("Close thread panel")).toBeVisible();
@@ -2599,6 +2616,13 @@ it("dashboard keeps an idle single-device project focused on its orchestrator", 
   await expect.element(page.getByRole("searchbox", { name: "Find a thread" })).toHaveLength(0);
   await expect.element(page.getByText(/^Settled \(0\)$/)).toHaveLength(0);
   await expect.element(page.getByText(/^Needs attention · 0$/)).toHaveLength(0);
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
+  await expect.element(page.getByText("No messages waiting")).toBeVisible();
+  await expect.element(page.getByText("Recent deliveries")).toHaveLength(0);
+  await expect
+    .element(page.getByRole("button", { name: "Queue settings" }))
+    .toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Back to threads" }).click();
   await pin.click();
   await page.getByRole("button", { name: "Open full conversation" }).click();
   await expect.element(page.getByRole("button", { name: "Close thread panel" })).toBeVisible();
@@ -2804,7 +2828,7 @@ it("dashboard loads only the missing family among 500 organized threads", async 
     .toBeVisible();
   const list = document.querySelector(".dashboard-thread-list")!;
   expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1);
-  await expect.element(page.getByRole("img", { name: "Priority 3 · High" }).first()).toBeVisible();
+  await expect.element(page.getByRole("img", { name: "Importance: High" }).first()).toBeVisible();
   const bottom = list.getBoundingClientRect().bottom;
   const visibleRows = Array.from(list.querySelectorAll("[data-dashboard-navigate]")).filter(
     (row) =>

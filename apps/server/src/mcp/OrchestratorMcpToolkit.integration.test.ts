@@ -374,6 +374,34 @@ describe("orchestrator MCP toolkit", () => {
           expect(
             (yield* invoke("t3_project_goal", { action: "complete", id, run: "missing" })).isError,
           ).toBe(true);
+          const [question] = yield* service.journal(
+            {
+              registry,
+              projectId,
+              logicalId: state.logicalId,
+              operation: {
+                type: "ask",
+                id: "review-question",
+                revision: (yield* service.read(projectId))!.revision,
+                threadId: ThreadId.make(id),
+                text: "Who reviews?",
+              },
+            },
+            { actor: "operator", device: "desktop" },
+          );
+          const listQuestions = () => invoke("t3_project_goal", { action: "questions" });
+          expect((yield* listQuestions()).structuredContent).toMatchObject({
+            questions: [{ messageId: "review-question", expected: question!.sequence }],
+          });
+          expect(
+            (yield* invoke("t3_project_goal", {
+              action: "answer",
+              messageId: "review-question",
+              expected: question!.sequence,
+              reason: "The independent reviewer has finished.",
+            })).structuredContent,
+          ).toMatchObject({ recorded: "answer" });
+          expect((yield* listQuestions()).structuredContent).toMatchObject({ questions: [] });
           expect((yield* call(create)).structuredContent).toMatchObject({
             plans: [{ id, status: "created" }],
           });

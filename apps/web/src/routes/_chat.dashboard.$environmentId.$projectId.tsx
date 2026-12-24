@@ -77,6 +77,7 @@ import {
   supportsDashboard,
   clampSplit,
   dashboardActivity,
+  dashboardBand,
   splitDashboardThreads,
   dashboardPreferenceKey,
   orderDashboardRows,
@@ -367,7 +368,11 @@ function Dashboard() {
     ),
     order,
   );
-  const others = [...matching.filter(attentionFor), ...matching.filter((t) => !attentionFor(t))];
+  const band = (t: (typeof allThreads)[number]) =>
+    dashboardBand(dashboardActivity(t), states.get(t) === "settled");
+  const others = matching.toSorted(
+    (a, b) => band(a) - band(b) || Number(attentionFor(b)) - Number(attentionFor(a)),
+  );
   const canNarrowAttention = attentionCount > 0 && attentionCount < matchesDevice.length;
   const filtering = attention || filter !== "all" || !!device;
   const unlisted = [...oversight.values()]
@@ -480,13 +485,13 @@ function Dashboard() {
         note={issueSummary(issuesFor(t), messages)}
         urgent={issueUrgency(issuesFor(t)) < 2}
         meta={[
+          ...(slots.meta ?? []),
           ambiguous ? (devices.get(t.environmentId) ?? "") : "",
           workspaces.size > 1
             ? (workspaces.get(workspaceKey(t.environmentId, t.projectId)) ?? "")
             : "",
           t.branch && (showBranches || activity === "working" || search.trim()) ? t.branch : "",
           activity === "working" ? t.modelSelection.model : "",
-          ...(slots.meta ?? []),
         ]}
         onOpen={() => {
           closeThreadPopout(ref);
@@ -1296,6 +1301,8 @@ function Dashboard() {
                     writable={organizer}
                     all={allThreads}
                     visible={others}
+                    firstStart={(id) => oversight.get(id)?.firstStartedAt}
+                    band={band}
                     filtered={Boolean(
                       viewingHistory || search.trim() || attention || filter !== "all",
                     )}

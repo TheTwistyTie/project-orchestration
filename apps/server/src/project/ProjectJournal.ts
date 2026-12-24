@@ -62,11 +62,30 @@ export function makeProjectJournal(
       request: ProjectJournalRequest,
       identity: { actor: string; device: string },
       agentTarget?: ThreadId,
+      supervisor?: ThreadId,
     ) {
       const current = yield* read(request.projectId);
       const { logicalId, operation: op } = request;
       if (!current || current.logicalId !== logicalId || current.registry !== request.registry)
         return yield* reject("Open the current project owner to access activity.");
+      if (supervisor) {
+        if (
+          current.pending ||
+          current.owner !== request.projectId ||
+          !current.coordinator?.ready ||
+          !(yield* projectCandidates(sql, current)).some(
+            (t) => t.id === supervisor && t.eligible,
+          ) ||
+          !["inbox", "answer", "dismiss", "escalate"].includes(op.type)
+        )
+          return yield* reject("An active question supervisor is required.");
+        if (op.type === "inbox") {
+          if (op.human) return yield* reject("Human questions are reserved for the user.");
+          const rows =
+            yield* sql<Row>`SELECT sequence,record,payload FROM project_questions WHERE logical_id=${logicalId} AND open=1 AND json_extract(record,'$.recipient')=${supervisor} AND sequence<${op.before ?? Number.MAX_SAFE_INTEGER} ORDER BY sequence DESC LIMIT 10`;
+          return yield* Effect.forEach(rows, parse);
+        }
+      }
       if (op.type === "inbox") {
         const rows = yield* sql<Row>`SELECT sequence,record,payload FROM project_questions
  WHERE logical_id=${logicalId} AND open=${op.human ? 2 : 1} AND sequence<${op.before ?? Number.MAX_SAFE_INTEGER}
@@ -102,6 +121,8 @@ export function makeProjectJournal(
             return [prior];
           return yield* reject("Question ID already used. Check the original recipient.");
         }
+        if (supervisor && (yield* parse(found)).actor !== identity.actor)
+          return yield* reject("Different supervisor.");
         if (found.payload !== payload) return yield* reject("Journal request ID already used.");
         return [yield* parse(found)];
       }
@@ -166,6 +187,17 @@ export function makeProjectJournal(
         const coordinator = current.coordinator?.ready ? current.coordinator.threadId : null;
         const path = prior.path;
         const holder = live.find((t) => t.id === path.at(-1));
+        if (
+          supervisor &&
+          (prior.recipient !== supervisor ||
+            holder?.id !== supervisor ||
+            path
+              .slice(0, -1)
+              .some(
+                (id, i) => projectRecipient(current.topics, live, coordinator, id) !== path[i + 1],
+              ))
+        )
+          return yield* reject("Question no longer belongs to this supervisor.");
         yield* sql`UPDATE project_questions SET open=0 WHERE logical_id=${logicalId} AND sequence=${last.sequence}`;
         next = {
           ...prior,

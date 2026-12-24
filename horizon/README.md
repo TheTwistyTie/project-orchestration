@@ -1,10 +1,10 @@
-# Building Horizon Studio 0.2.0-beta.2
+# Building Horizon Studio 0.2.0-beta.3
 
 Use a fresh, disposable checkout. The release preparation step changes source strings, the Electron identity and web assets in that checkout. The development checkout keeps its existing profile and test fixtures.
 
 1. Install the locked workspace dependencies with pnpm 12.26 and Node 26. Use Electron 44.12.2 for the target platform. Verify the Electron archive against the checksums in the locked electron package.
 2. From the repository root run `python horizon/prepare.py`. Run `vp pack` in apps/desktop and apps/server, then `vp build` in apps/web. Do not inject production hosted-service credentials.
-3. Run `python horizon/stage.py` from the root. It creates a new sibling folder named hz-stage2. This is the shared JavaScript payload, without installed dependencies or user state. Keep separate copies for the two targets.
+3. Run `python horizon/stage.py` from the root. It creates a new sibling folder named hz-stage3. This is the shared JavaScript payload, without installed dependencies or user state. Keep separate copies for the two targets.
 4. On each platform run `python3 horizon/deps.py <checkout> <staged-app>` with the platform-native dependency tree. Run `node horizon/labels.cjs <staged-app> <absolute-path-to-acorn.js>` with Acorn 8.16 from the lockfile to apply the remaining display labels in compiled translations. Preserve the included licenses.
 
 ## Windows x64
@@ -13,7 +13,13 @@ Copy the stock Electron distribution to an empty Horizon Studio directory withou
 
 ## macOS Apple silicon
 
-Place the prepared hz-stage2 folder, icon.png and macos.sh in a fresh working directory. Extract the verified darwin-arm64 Electron archive into ElectronRuntime using ditto. Run `bash macos.sh` there. The script creates an ad hoc signed bundle. Verify with `codesign --verify --deep --strict "Horizon Studio.app"`. Archive with `ditto -c -k --sequesterRsrc --keepParent "Horizon Studio.app" Horizon-Studio-0.2.0-beta.2-mac-arm64.zip`. This build is not notarized.
+Use a Mac with full Xcode and an unlocked login keychain. Install a Developer ID Application certificate with its private key. If several identities are installed, set HORIZON_SIGN_IDENTITY to the desired SHA-1 fingerprint from `security find-identity -v -p codesigning`. Set DEVELOPER_DIR if Xcode is outside /Applications.
+
+Once per signing account, run `xcrun notarytool store-credentials HorizonStudio` interactively on the Mac. Supply an App Store Connect key or an app-specific password. Set HORIZON_NOTARY_PROFILE to use a different saved profile. Keep credentials out of scripts and source control.
+
+In a fresh directory, place hz-stage3 and icon.png. Extract the verified Apple silicon Electron archive into ElectronRuntime using ditto. Run `bash /path/to/horizon/macos.sh` from that directory. Keep macos-release.py alongside macos.sh. It signs nested binaries first, verifies Developer ID, team, timestamp and hardened runtime, submits to Apple, staples the ticket and checks the extracted ZIP with Gatekeeper. Only a verified ZIP is moved into the release directory. Never distribute the staging app directly.
+
+If interrupted after signing, run `python3 /path/to/horizon/macos-release.py resume` in the same directory. Preserve submission.json to reuse the Apple request. If the connection failed during submission before a receipt was written, check notarytool history before submitting again. For a rejection, inspect notary-log.json and rebuild in a fresh directory. The verify action checks signatures only.
 
 ## Before publication
 

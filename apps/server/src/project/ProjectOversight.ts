@@ -14,6 +14,7 @@ export const oversight = Effect.fn("project.oversight")(function* (
     archived: number;
     paused: number;
     pending: number;
+    firstStartedAt: string | null;
     run: string | null;
     status: string | null;
     restricted: number;
@@ -28,6 +29,7 @@ export const oversight = Effect.fn("project.oversight")(function* (
  EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status NOT IN ('completed','cancelled','failed','interrupted','rolled_back')) active,
  EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status NOT IN ('queued','completed','cancelled','failed','interrupted','rolled_back')) executing,
  EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status='queued') queued,
+ (SELECT json_extract(first_run.payload_json,'$.startedAt') FROM orchestration_v2_projection_runs first_run WHERE first_run.thread_id=t.thread_id AND json_extract(first_run.payload_json,'$.startedAt') IS NOT NULL ORDER BY first_run.ordinal LIMIT 1) firstStartedAt,
  r.run_id run,r.status status FROM orchestration_v2_projection_threads t LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1)
  WHERE t.deleted_at IS NULL AND ${sql.in("t.project_id", state.members)}`;
   const threads = new Map(
@@ -45,6 +47,7 @@ export const oversight = Effect.fn("project.oversight")(function* (
         remoteActive: 0,
         issues: new Set<string>(),
         status: r.status,
+        firstStartedAt: r.firstStartedAt,
         run: r.run,
       },
     ]),

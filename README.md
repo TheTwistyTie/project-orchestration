@@ -5,9 +5,9 @@
 > [!IMPORTANT]
 > **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.2) · [Build Horizon Studio](horizon/README.md)
+[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.3) Â· [Build Horizon Studio](horizon/README.md)
 
-**Before trying the beta** — Windows is unsigned. The Mac app is ad hoc signed and has no Apple notarization. Start with a disposable project and review the Auto permission default before sending your first message.
+**Before trying the beta** â€” Windows is unsigned. The Apple silicon app is Developer ID signed and notarized by Apple. Start with a disposable project and review the Auto permission default before sending your first message.
 
 Horizon Studio adds a project layer on top of individual agent threads. You talk to one orchestrator. It turns the conversation into a plan, you approve the plan once, and it runs the work as separate topics while you watch from a dashboard.
 
@@ -17,7 +17,7 @@ This page covers only what this fork adds. It is experimental: see [status and l
 
 *The plan above uses sample data. The topic walkthroughs below show the earlier development build.*
 
-**Jump to:** [One plan, one approval](#one-plan-one-approval) · [Topics](#topics-that-know-what-they-depend-on) · [Dashboard views](#dashboard-views) · [Goals](#goals-and-blockers) · [Delegation](#delegation-and-worker-limits) · [Agents](#agent-configuration) · [Project knowledge](#project-knowledge) · [Projects home](#projects-home) · [Try it](#try-it)
+**Jump to:** [One plan, one approval](#one-plan-one-approval) Â· [Topics](#topics-that-know-what-they-depend-on) Â· [Dashboard views](#dashboard-views) Â· [Goals](#goals-and-blockers) Â· [Delegation](#delegation-and-worker-limits) Â· [Agents](#agent-configuration) Â· [Project knowledge](#project-knowledge) Â· [Projects home](#projects-home) Â· [Try it](#try-it)
 
 ## Features
 
@@ -44,11 +44,11 @@ Each approved section becomes a topic with its own agent thread, a priority from
 
 ### Reviews and stalled work
 
-A topic can finish its first turn while a reviewer is still checking the work. When the reviewer reports back, the topic can notify its parent again. The orchestrator’s final review appears in your direct chat. Open **Orchestrator activity** for tool calls and agent conversations.
+A topic can finish its first turn while a reviewer is still checking the work. When the reviewer reports back, the topic can notify its parent again. The orchestratorâ€™s final review appears in your direct chat. Open **Orchestrator activity** for tool calls and agent conversations.
 
 The dashboard shows when work is running, waiting for review, waiting for you, paused, blocked or complete.
 
-In the Windows Pilot, the desktop checks approved single-device projects while you’re signed in, including after reopening or reconnecting. After 90 seconds of inactivity, it can ask the orchestrator to check unfinished work. A saved receipt limits this to one request per approval and latest topic run. Paused queues, pending decisions and uncertain deliveries prevent automatic recovery.
+In the Windows Pilot, the desktop checks approved single-device projects while youâ€™re signed in, including after reopening or reconnecting. After 90 seconds of inactivity, it can ask the orchestrator to check unfinished work. A saved receipt limits this to one request per approval and latest topic run. Paused queues, pending decisions and uncertain deliveries prevent automatic recovery.
 
 Stall alerts follow your in-app and desktop notification preferences. Monitoring stops when Pilot closes.
 
@@ -151,14 +151,14 @@ All your projects in one place, with search, favorites and compact tiles. Start 
 
 ## Using two computers
 
-Install Horizon Studio beta 2 on both machines. This desktop release removes the local-only policy from beta 1. Sharing stays off until enabled. Administrator policies still apply.
+Install Horizon Studio beta 3 on both machines. Sharing stays off until enabled. Administrator policies still apply.
 
-1. On the host, open **Settings → Sharing & access**. Choose a private connection method. For a tailnet, enable Tailscale HTTPS and wait for its address. Check for existing Serve routes before changing the configuration.
+1. On the host, open **Settings â†’ Sharing & access**. Choose a private connection method. For a tailnet, enable Tailscale HTTPS and wait for its address. Check for existing Serve routes before changing the configuration.
 2. Under **Authorized clients**, create a link. On the other computer, use **Add environment** with the host address and temporary pairing code.
 3. To let agents work across devices, link the environments in Settings. Start with read-only access and verify the host shown on each thread.
 4. Test with a disposable checkout. Linking does not copy a repository. For parallel edits, use separate checkouts and branches, then review the changes before merging.
 
-Windows linked to an Apple silicon Mac through a private SSH tunnel, confirmed read-only reachability and unlinked. Live multi-device edits and merge recovery are still experimental.
+Windows and Apple silicon have been paired in both directions over private SSH with Auto access. Live multi-device edits and merge recovery are still experimental.
 
 ## Try it
 
@@ -173,9 +173,9 @@ vp run dev
 
 1. Open the pairing URL printed in the terminal. The plain address will not sign in a new browser.
 2. Open a project and tell the orchestrator what you want to build.
-3. Before you approve a plan, open **More → Delegation & worker limits** and choose Supervised or Autonomous. With delegation off, topics are created but no agent starts on them.
+3. Before you approve a plan, open **More â†’ Delegation & worker limits** and choose Supervised or Autonomous. With delegation off, topics are created but no agent starts on them.
 
-Project orchestration is enabled in the Horizon Studio prerelease. Other builds may default to the standard interface. Change that under **Settings → Labs → Project orchestration**.
+Project orchestration is enabled in the Horizon Studio prerelease. Other builds may default to the standard interface. Change that under **Settings â†’ Labs â†’ Project orchestration**.
 
 For the desktop app, run `vp run dev:desktop` instead. The [development guide](docs/operations/00_development.md) has more detail.
 

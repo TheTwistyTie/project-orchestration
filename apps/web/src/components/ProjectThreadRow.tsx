@@ -11,14 +11,14 @@ export type ThreadRowStatus = {
   tone: "attention" | "failed" | "working" | "quiet";
   since?: string | null | undefined;
 };
-type TopicPriority = { level: 2 | 3 | 4 | 5; label: string };
+type TopicPriority = { level: 2 | 3 | 4 | 5; name: string; label: string };
 const priorityTone = {
   2: "text-orange-700 dark:text-orange-300",
   3: "text-violet-700 dark:text-violet-300",
   4: "text-sky-700 dark:text-sky-300",
   5: "text-muted-foreground",
 };
-function PriorityMark({ level, label }: TopicPriority) {
+function PriorityMark({ level, name, label }: TopicPriority) {
   return (
     <SharedTooltipTrigger
       label={label}
@@ -41,7 +41,7 @@ function PriorityMark({ level, label }: TopicPriority) {
             />
           ))}
         </span>
-        P{level}
+        {name}
       </span>
     </SharedTooltipTrigger>
   );

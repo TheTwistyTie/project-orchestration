@@ -1,5 +1,9 @@
 #!/bin/bash
-set -eu
+set -euo pipefail
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+test -f "$script_dir/macos-release.py"
+test ! -e "Horizon Studio.app"
 mkdir Horizon.iconset
 for i in 16 32 128 256 512;do
  sips -z "$i" "$i" icon.png --out "Horizon.iconset/icon_${i}x${i}.png" >/dev/null
@@ -10,7 +14,7 @@ bundle="Horizon Studio.app"
 mv ElectronRuntime/Electron.app "$bundle"
 res="$bundle/Contents/Resources"
 mv "$res/default_app.asar" ElectronRuntime/
-mv hz-stage2 "$res/app"
+mv hz-stage3 "$res/app"
 cp Horizon.icns "$res/electron.icns"
 cp icon.png "$res/icon.png"
 mv "$bundle/Contents/MacOS/Electron" "$bundle/Contents/MacOS/Horizon Studio"
@@ -20,7 +24,7 @@ import plistlib
 root=Path("Horizon Studio.app/Contents")
 file=root/"Info.plist"
 info=plistlib.loads(file.read_bytes())
-info.update(CFBundleDisplayName="Horizon Studio",CFBundleName="Horizon Studio",CFBundleExecutable="Horizon Studio",CFBundleIdentifier="io.thetwistytie.horizonstudio",CFBundleIconFile="electron.icns",CFBundleShortVersionString="0.2.0",CFBundleVersion="202",NSMicrophoneUsageDescription="Horizon Studio uses the microphone when you dictate a message.",NSLocalNetworkUsageDescription="Connect to your development environments on your local network.")
+info.update(CFBundleDisplayName="Horizon Studio",CFBundleName="Horizon Studio",CFBundleExecutable="Horizon Studio",CFBundleIdentifier="io.thetwistytie.horizonstudio",CFBundleIconFile="electron.icns",CFBundleShortVersionString="0.2.0",CFBundleVersion="203",NSMicrophoneUsageDescription="Horizon Studio uses the microphone when you dictate a message.",NSLocalNetworkUsageDescription="Connect to your development environments on your local network.")
 info.pop("CFBundleIconName",None)
 file.write_bytes(plistlib.dumps(info))
 for f in (root/'Resources').glob('*.lproj/InfoPlist.strings'):
@@ -31,6 +35,5 @@ for f in (root/'Frameworks').glob('*.app/Contents/Info.plist'):
  info['CFBundleDisplayName']=info.get('CFBundleName','Electron Helper').replace('Electron','Horizon Studio')
  f.write_bytes(plistlib.dumps(info))
 PY
-codesign --force --deep --sign - "$bundle"
-codesign --verify --deep --strict --verbose=2 "$bundle" 2>verify.log
 plutil -lint "$bundle/Contents/Info.plist"
+python3 "$script_dir/macos-release.py" release
