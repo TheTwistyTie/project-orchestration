@@ -102,16 +102,41 @@
       }
     }
   }
-  @container (width < 42rem) {
-    .project-dashboard-chat {
-      flex: 1;
-      min-height: 15rem;
+}
+@layer utilities {
+  .dashboard-compact-nav {
+    display: none;
+  }
+  @container dashboard-main (width < 42rem) {
+    .dashboard-compact-nav {
+      @apply mx-3 mb-2 flex shrink-0 gap-1 rounded-xl bg-muted p-1;
     }
+    .dashboard-compact-nav button {
+      @apply min-h-11 flex-1 rounded-lg text-sm font-medium text-muted-foreground;
+    }
+    .dashboard-compact-nav button[aria-pressed="true"] {
+      @apply bg-background text-foreground shadow-sm;
+    }
+    .project-dashboard-body[data-chat="true"] .dashboard-thread-list,
+    .project-dashboard-body[data-chat="false"] .project-dashboard-chat,
+    .project-dashboard-body > [role="separator"],
+    .project-dashboard-body .project-view-tabs > button[data-main-tab] {
+      display: none;
+    }
+    .project-dashboard-chat,
     .dashboard-thread-list {
-      min-height: 22rem;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
     }
     .project-dashboard-body {
-      overflow-y: auto;
+      overflow: hidden;
+    }
+    .dashboard-chat-title {
+      flex-wrap: wrap;
+    }
+    .dashboard-thread-list .project-view-tabs > button {
+      min-height: 44px;
     }
     .dashboard-thread-panel {
       width: 100%;

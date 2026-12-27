@@ -49,8 +49,26 @@ export const projectHealth = Effect.fn("project.health")(function* (
         t.issues.includes("In progress") ||
         (t.issues.includes("Queued") && !t.issues.includes("Blocked queue")),
     )
-  )
+  ) {
+    // A stale worker is a reason to investigate, never to duplicate its assignment.
+    if (lead.status === "completed" && !lead.issues.length && !lead.childBlocked) {
+      const [stale] = yield* sql<{
+        id: string;
+      }>`SELECT r.run_id id FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+      WHERE t.project_id=${state.owner} AND t.deleted_at IS NULL AND t.archived_at IS NULL AND r.status='running'
+      AND r.thread_id!=${parent.threadId} AND unixepoch(r.requested_at)<${Math.floor(now / 1000) - 1200}
+      AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.run_id=r.run_id AND unixepoch(i.updated_at)>=${Math.floor(now / 1000) - 1200}) ORDER BY r.requested_at LIMIT 1`.pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      if (stale) {
+        const key = "project-recovery:" + parent.threadId + ":stale:" + stale.id;
+        const seen =
+          yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${key}`;
+        return { status: "Blocked", alert: key, recover: !seen.length };
+      }
+    }
     return { status: "Working" };
+  }
   const load = yield* workload(sql, state);
   const review = objectives.some((o) => o.canAccept);
   const ready = unfinished.some(

@@ -55,6 +55,7 @@ function planBlurb({ title, objective }: ProjectPlan) {
 function PlanItem({
   plan,
   state,
+  importance,
   titles,
   label,
   busy,
@@ -64,6 +65,7 @@ function PlanItem({
 }: {
   plan: ProjectPlan;
   state: ProjectOwnership;
+  importance?: ((id: ThreadId) => ProjectPlan["priority"] | null | undefined) | undefined;
   titles: ReadonlyMap<ThreadId, { title: string }>;
   label: string;
   busy: boolean;
@@ -76,6 +78,7 @@ function PlanItem({
   const recorded = useRecordedTime();
   const [expanded, expand] = useState(plan.status === "proposed");
   const { id, assignment, brief } = plan;
+  const current = importance?.(id);
   const stage = planStage(plan);
   const status = {
     proposed: { variant: "warning", text: gt`Needs approval` },
@@ -153,11 +156,27 @@ function PlanItem({
             <p className="max-w-prose text-xs leading-relaxed whitespace-pre-wrap text-foreground/85 wrap-anywhere">
               {plan.objective}
             </p>
+            {plan.advisory?.length ? (
+              <p className="text-xs">
+                <T>Can run alongside</T> ·{" "}
+                {plan.advisory
+                  .map((id) => state.plans?.find((p) => p.id === id)?.title ?? id)
+                  .join(", ")}
+              </p>
+            ) : null}
+            {plan.milestones?.length ? (
+              <p className="text-xs">
+                <T>After first accepted milestone</T> ·{" "}
+                {plan.milestones
+                  .map((id) => state.plans?.find((p) => p.id === id)?.title ?? id)
+                  .join(", ")}
+              </p>
+            ) : null}
             <PaneFacts
               facts={[
                 [
                   gt`Type`,
-                  `${plan.kind === "persistent" ? gt`Persistent topic` : gt`Task`} · ${{ 2: gt`Critical`, 3: gt`High`, 4: gt`Normal`, 5: gt`Low` }[plan.priority]}`,
+                  `${plan.kind === "persistent" ? gt`Persistent topic` : gt`Task`} · ${current === null ? gt`Complete` : { 2: gt`Critical`, 3: gt`High`, 4: gt`Normal`, 5: gt`Low` }[current ?? plan.priority]}`,
                 ],
                 [
                   gt`Prerequisites`,
@@ -284,12 +303,14 @@ function PlanItem({
 export function ProjectPlanPanel({
   review = false,
   state,
+  importance,
   titles,
   label,
   unverified,
   open,
 }: {
   state: ProjectOwnership;
+  importance?: ((id: ThreadId) => ProjectPlan["priority"] | null | undefined) | undefined;
   titles: ReadonlyMap<ThreadId, { title: string }>;
   label: string;
   review?: boolean;
@@ -364,6 +385,18 @@ export function ProjectPlanPanel({
                     <p className="whitespace-pre-wrap text-sm leading-relaxed wrap-anywhere">
                       {part.objective}
                     </p>
+                    {!!part.softAfter?.length && (
+                      <p className="text-xs text-muted-foreground">
+                        <T>Can run alongside</T> ·{" "}
+                        {part.softAfter.map((n) => outline.sections[n - 1]?.title).join(", ")}
+                      </p>
+                    )}
+                    {!!part.milestoneAfter?.length && (
+                      <p className="text-xs text-muted-foreground">
+                        <T>After first accepted milestone</T> ·{" "}
+                        {part.milestoneAfter.map((n) => outline.sections[n - 1]?.title).join(", ")}
+                      </p>
+                    )}
                     {!!part.after?.length && (
                       <p className="text-xs text-muted-foreground">
                         <T>After</T> ·{" "}
@@ -380,6 +413,7 @@ export function ProjectPlanPanel({
                 ))
               : plans.map((plan) => (
                   <PlanItem
+                    importance={importance}
                     key={plan.id}
                     plan={plan}
                     state={state}
@@ -451,6 +485,7 @@ export function ProjectPlanPanel({
         <ul aria-label={gt`Plans`} className="divide-y divide-border/60">
           {plans.map((plan) => (
             <PlanItem
+              importance={importance}
               key={plan.id}
               plan={plan}
               state={state}

@@ -50,11 +50,13 @@ export function ProjectCapacity({
   state,
   writable,
   load,
+  metrics,
   integrations,
   onAccess,
 }: {
   state: ProjectOwnership;
   writable: boolean;
+  metrics?: ProjectQueueSnapshot["metrics"];
   load: ProjectQueueSnapshot["workload"];
   integrations: ProjectQueueSnapshot["integrations"];
   /** Opens the permission limits for agents that already exist. */
@@ -121,6 +123,30 @@ export function ProjectCapacity({
     : [];
   return (
     <PaneStack>
+      {metrics && (
+        <details className="text-xs">
+          <summary className="cursor-pointer font-medium">
+            <T>Development performance</T> · {metrics.runs} <T>runs</T>
+          </summary>
+          <dl className="mt-2 grid grid-cols-2 gap-2">
+            {[
+              [gt`Agent hours`, (metrics.agentMinutes / 60).toFixed(1)],
+              [gt`Delegated tasks`, metrics.workers],
+              [gt`Remote assignments`, metrics.remote],
+              [gt`Independent reviews`, metrics.reviews],
+              [gt`Context compactions`, metrics.compactions],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="text-sm font-medium tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-2 text-muted-foreground">
+            <T>Agent time includes overlapping runs on this host. Updated every minute.</T>
+          </p>
+        </details>
+      )}
       <div className="grid gap-2">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4">
           <p className="text-sm font-medium">

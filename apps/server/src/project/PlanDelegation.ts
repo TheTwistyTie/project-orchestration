@@ -3,7 +3,7 @@ import { RuntimeMode, isRuntimeModeAbove, ModelSelection } from "@t3tools/contra
 import * as Schema from "effect/Schema";
 const isMode = Schema.is(RuntimeMode);
 const decodeModel = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
-import { evaluateObjectives } from "./ProjectObjectives.ts";
+import { evaluateObjectives, releasedEdges } from "./ProjectObjectives.ts";
 import { oversight } from "./ProjectOversight.ts";
 import {
   CommandId,
@@ -42,7 +42,7 @@ export const delegatePlan = Effect.fn("project.delegatePlan")(function* (
     row.dependsOn.some((id) => !item.dependsOn?.includes(id))
   )
     return yield* fail("Dependencies changed. Review the plan again.");
-  yield* checkPrerequisites(sql, state, row.dependsOn);
+  yield* checkPrerequisites(sql, state, row.dependsOn, item.id);
   const mode = item.initialMode ?? "approval-required";
   if (isRuntimeModeAbove(mode, state.permissionDefaults?.maximum ?? "approval-required"))
     return yield* fail("This topic exceeds the project delegation limit.");
@@ -92,6 +92,7 @@ export const checkPrerequisites = Effect.fn("project.checkPrerequisites")(functi
   sql: SqlClient.SqlClient,
   state: ProjectOwnership,
   ids: readonly ProjectPlan["id"][],
+  target?: ProjectPlan["id"],
 ) {
   if (!ids.length) return;
   const accepted = new Set(
@@ -99,7 +100,8 @@ export const checkPrerequisites = Effect.fn("project.checkPrerequisites")(functi
       .filter((t) => t.accepted)
       .map((t) => t.id),
   );
-  if (ids.some((id) => !accepted.has(id)))
+  const released = target ? releasedEdges(state, target) : new Set<string>();
+  if (ids.some((id) => !released.has(id) && !accepted.has(id)))
     return yield* fail(
       "A prerequisite needs current, explicit objective acceptance. Review its dependencies.",
     );

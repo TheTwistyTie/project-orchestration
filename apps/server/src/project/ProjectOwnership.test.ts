@@ -1508,7 +1508,7 @@ it.effect("reports queued work by owner and separates held waits from active wor
     yield* sql`ALTER TABLE orchestration_v2_projection_runs ADD COLUMN ordinal INTEGER`;
     yield* sql`ALTER TABLE orchestration_v2_projection_runs ADD COLUMN run_id TEXT`;
     yield* sql`UPDATE orchestration_v2_projection_runs SET ordinal=rowid,run_id=rowid`;
-    yield* sql`CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT,child_thread_id TEXT,run_id TEXT,payload_json TEXT,subagent_id TEXT,started_at TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT,child_thread_id TEXT,run_id TEXT,payload_json TEXT,subagent_id TEXT,started_at TEXT,updated_at TEXT)`;
     yield* sql`CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT,status TEXT)`;
     yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('child',${home},null,null,'{"lineage":{"parentThreadId":"a","relationshipToParent":"subagent"}}')`;
     yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests VALUES('child','pending')`;
@@ -1820,7 +1820,7 @@ it.effect("binds approval to a revision and retries creation with a single super
     yield* sql`ALTER TABLE orchestration_v2_projection_threads ADD COLUMN runtime_mode TEXT DEFAULT 'full-access'`;
     yield* sql`CREATE TABLE orchestration_command_receipts(command_id TEXT,aggregate_id TEXT,status TEXT,command_type TEXT)`;
     yield* sql`CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,ordinal INTEGER,status TEXT,run_id TEXT PRIMARY KEY,payload_json TEXT DEFAULT '{}',requested_at TEXT)`;
-    yield* sql`CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT,child_thread_id TEXT,run_id TEXT,payload_json TEXT,subagent_id TEXT,started_at TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT,child_thread_id TEXT,run_id TEXT,payload_json TEXT,subagent_id TEXT,started_at TEXT,updated_at TEXT)`;
     yield* sql`CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT,status TEXT)`;
     const start = {
       ...base,
@@ -1905,6 +1905,10 @@ it.effect("binds approval to a revision and retries creation with a single super
     yield* sql`INSERT INTO orchestration_v2_projection_runs(thread_id,ordinal,status,run_id,payload_json) VALUES(${id},-1,'queued','held','{"queueHeld":true}')`;
     yield* checkAgent(sql, home, coordinator, "approval-required");
     yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id='held'`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents(thread_id,status,payload_json) VALUES(${coordinator},'waiting','{"remoteChild":{"environmentId":"mac"}}')`;
+    yield* Effect.flip(checkAgent(sql, home, coordinator, "approval-required"));
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status='completed'`;
+    yield* checkAgent(sql, home, coordinator, "approval-required");
     const attempts = yield* Effect.forEach(
       Array.from({ length: 32 }, (_, i) => i),
       (i) =>
@@ -2043,7 +2047,7 @@ it.effect("binds approval to a revision and retries creation with a single super
     assert.equal((yield* service.read(home))?.revision, accepted.revision);
     check = checkPrerequisites(sql, accepted, [id]);
     yield* check;
-    yield* sql`INSERT INTO orchestration_v2_projection_subagents VALUES(${id},'running',null,'done','{}','native','attempt-1')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents VALUES(${id},'running',null,'done','{}','native','attempt-1','attempt-1')`;
     yield* Effect.flip(check);
     yield* sql`UPDATE orchestration_v2_projection_subagents SET status='cancelled'`;
     yield* Effect.flip(check);
@@ -2167,6 +2171,7 @@ it.effect.each([
     for (const role of ["topic", "worker", "reviewer", "qa"] as const)
       assert.deepEqual(stored?.agentSettings?.[role], { auto: true, model: null, effort: "high" });
     yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,deleted_at TEXT,payload_json TEXT)`;
+    yield* sql`CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT,payload_json TEXT)`;
     yield* sql`CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,status TEXT,payload_json TEXT)`;
     yield* checkCapacity(sql, registration);
     yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('busy',${home},NULL,'{}')`;

@@ -1,4 +1,6 @@
 import { DashboardSlots } from "../components/chat/CoordinatorActivity";
+import { includeRemoteWorkers } from "../projectDashboard";
+import { RemoteAssignment } from "../components/RemoteAssignment";
 import { ChevronRightIcon, PanelRightIcon } from "lucide-react";
 import { ProjectCapacity } from "../components/ProjectCapacity";
 import { ProjectObjectives } from "../components/ProjectObjectives";
@@ -199,7 +201,12 @@ function Dashboard() {
   const [history, setHistory] = useState(false);
   const [queueSlot, setQueueSlot] = useState<HTMLDivElement | null>(null);
   const [activitySlot, setActivitySlot] = useState<HTMLDivElement | null>(null);
-  const [requested, setSection] = useState<ControlSection | null>(null);
+  const [requested, changeSection] = useState<ControlSection | null>(null);
+  const [phoneChat, showChat] = useState(true);
+  function setSection(next: ControlSection | null) {
+    showChat(false);
+    changeSection(next);
+  }
   const [organizing, setOrganizing] = useState(false);
   const registration = useAtomValue(
     member &&
@@ -273,7 +280,22 @@ function Dashboard() {
   );
 
   const binding = registration?._tag === "Success" ? registration.value?.coordinator : undefined;
-  const allThreads = projectThreads(shells, new Set(workspaces.keys()));
+  const evidence = snapshot ?? inbox?.stale;
+  const remoteWorkers = evidence?.remoteWorkers ?? [];
+  const remoteParents = new Map(
+    remoteWorkers.map((w) => [
+      workspaceKey(w.environmentId, w.threadId),
+      workspaceKey(member.environmentId, w.topic ?? w.parent),
+    ]),
+  );
+  for (const w of remoteWorkers)
+    if (!devices.has(w.environmentId)) devices.set(w.environmentId, w.label);
+  const allThreads = includeRemoteWorkers(
+    projectThreads(shells, new Set(workspaces.keys())),
+    shells,
+    remoteParents,
+    readable,
+  );
   const byKey = new Map(allThreads.map((t) => [workspaceKey(t.environmentId, t.id), t]));
   const current = byKey.get(panel.keys[panel.index] ?? "");
   const expanded = Boolean(current && maximized);
@@ -292,7 +314,7 @@ function Dashboard() {
     binding?.ready ? binding.threadId : undefined,
   );
   const matchesDevice = device ? remaining.filter((t) => t.environmentId === device) : remaining;
-  const evidence = snapshot ?? inbox?.stale;
+
   const signals = unresolvedEvidence(evidence);
   const oversight = new Map(evidence?.oversight?.map((row) => [row.id, row]));
   const issuesFor = (t: (typeof allThreads)[number]) =>
@@ -361,7 +383,7 @@ function Dashboard() {
       (t) =>
         (!attention || attentionFor(t)) &&
         (filter === "all" || matchesStatus(t, filter)) &&
-        [t.title, t.branch, t.modelSelection.model]
+        [t.title, t.branch, t.modelSelection.model, devices.get(t.environmentId)]
           .join(" ")
           .toLowerCase()
           .includes(search.trim().toLowerCase()),
@@ -399,7 +421,8 @@ function Dashboard() {
   const ownerHere = owner && (!device || device === member.environmentId) ? owner : null;
   const sections = new Set<ControlSection>(["settings"]);
   if (organized) {
-    if (capabilities?.projectPlanning && organizer && coordinating) sections.add("plans");
+    if (capabilities?.projectPlanning && organized.owner === member.id && coordinating)
+      sections.add("plans");
     if (capabilities?.projectDecisions) sections.add("decisions");
     if (
       organized.topics ||
@@ -450,6 +473,12 @@ function Dashboard() {
     if (activity === "queued") return { label: gt`Queued`, tone: "quiet" };
     if (activity === "waiting") return { label: gt`Waiting`, tone: "quiet" };
     if (activity === "moved") return { label: gt`Moved`, tone: "quiet" };
+    if (
+      t.environmentId === owner?.registry &&
+      oversight.get(t.id)?.importance === null &&
+      (activity === "completed" || activity === "idle")
+    )
+      return { label: gt`Complete`, tone: "quiet" };
     switch (states.get(t)) {
       case "review":
         return { label: gt`Outcome unclear`, tone: "quiet" };
@@ -529,7 +558,33 @@ function Dashboard() {
       />
     );
   }
-  const emptyList = (
+  const unavailable = remoteWorkers.filter(
+    (w) =>
+      !byKey.has(workspaceKey(w.environmentId, w.threadId)) &&
+      (!device || device === w.environmentId),
+  );
+  const remoteHistory = unavailable.filter(
+    (w) => w.status === "completed" || w.status === "cancelled",
+  ).length;
+  const detached = unavailable.filter((w) => {
+    if (attention && !["failed", "waiting", "interrupted"].includes(w.status)) return false;
+    if (![w.title, w.label].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+      return false;
+    if (filter !== "all")
+      return (
+        filter ===
+          (
+            {
+              running: "working",
+              pending: "queued",
+              interrupted: "failed",
+              cancelled: "completed",
+            } as Record<string, string>
+          )[w.status] || filter === w.status
+      );
+    return !!search.trim() || viewingHistory === ["completed", "cancelled"].includes(w.status);
+  });
+  const emptyList = detached.length ? null : (
     <p className="px-4 py-3 text-xs text-muted-foreground">
       {viewingHistory
         ? gt`No settled threads loaded.`
@@ -549,7 +604,7 @@ function Dashboard() {
         data-has-panel={Boolean(current)}
         data-expanded={expanded}
       >
-        <div className="dashboard-primary @container" inert={expanded}>
+        <div className="dashboard-primary @container/dashboard-main" inert={expanded}>
           <header className="max-h-[36%] shrink-0 overflow-y-auto px-5 pb-3 pt-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="min-w-0 truncate text-2xl font-semibold tracking-tight">
@@ -618,7 +673,30 @@ function Dashboard() {
               </p>
             )}
           </header>
+          <nav aria-label={gt`Dashboard views`} className="dashboard-compact-nav">
+            <button
+              type="button"
+              aria-pressed={phoneChat}
+              onClick={() => showChat(true)}
+            >{gt`Chat`}</button>
+            <button
+              type="button"
+              aria-pressed={!phoneChat && section !== "plans"}
+              onClick={() => setSection(null)}
+            >
+              {gt`Work`}
+              {attentionCount > 0 && <span className="ml-2 text-warning">{attentionCount}</span>}
+            </button>
+            {sections.has("plans") && (
+              <button
+                type="button"
+                aria-pressed={!phoneChat && section === "plans"}
+                onClick={() => setSection("plans")}
+              >{gt`Plans`}</button>
+            )}
+          </nav>
           <div
+            data-chat={phoneChat}
             className="project-dashboard-body"
             style={{ "--split": `${clampSplit(split)}%` } as React.CSSProperties}
           >
@@ -1177,6 +1255,21 @@ function Dashboard() {
                   )}
                 </div>
               )}
+              {listed && detached.length > 0 && (
+                <div className="max-h-[40%] shrink-0 overflow-y-auto">
+                  {detached.map((w) => (
+                    <RemoteAssignment
+                      key={workspaceKey(w.environmentId, w.threadId)}
+                      worker={w}
+                      via={member.environmentId}
+                      stale={!snapshot}
+                      parentTitle={
+                        byKey.get(workspaceKey(member.environmentId, w.topic ?? w.parent))?.title
+                      }
+                    />
+                  ))}
+                </div>
+              )}
               {ownerHere && (
                 <InboxSelection
                   host={ownerHere.registry}
@@ -1232,6 +1325,7 @@ function Dashboard() {
               {ownerHere && sections.has("delegation") && (
                 <ControlPane active={section === "delegation"}>
                   <ProjectCapacity
+                    metrics={snapshot?.metrics}
                     load={snapshot?.workload}
                     integrations={snapshot?.integrations}
                     state={ownerHere}
@@ -1301,7 +1395,10 @@ function Dashboard() {
                     writable={organizer}
                     all={allThreads}
                     visible={others}
+                    remoteParents={remoteParents}
                     firstStart={(id) => oversight.get(id)?.firstStartedAt}
+                    blockers={new Map(evidence?.objectives?.map((o) => [o.id, o.blockers]))}
+                    importance={(id) => oversight.get(id)?.importance}
                     band={band}
                     filtered={Boolean(
                       viewingHistory || search.trim() || attention || filter !== "all",
@@ -1326,7 +1423,7 @@ function Dashboard() {
               </div>
               {listed && (
                 <footer className="flex shrink-0 flex-wrap items-center gap-x-2 border-t px-2 py-1 text-xs text-muted-foreground empty:hidden">
-                  {(viewingHistory || settled.length > 0) && (
+                  {(viewingHistory || settled.length > 0 || remoteHistory > 0) && (
                     <Button
                       type="button"
                       size="xs"
@@ -1341,7 +1438,7 @@ function Dashboard() {
                     >
                       {viewingHistory
                         ? gt`Back to active threads`
-                        : gt`Settled` + " (" + settled.length + ")"}
+                        : gt`Settled` + " (" + (settled.length + remoteHistory) + ")"}
                     </Button>
                   )}
                   <OlderHistory

@@ -266,6 +266,42 @@ export function ProjectAgents({ state, writable }: { state: ProjectOwnership; wr
         </T>
       </p>
       <fieldset disabled={locked} className="min-w-0 space-y-3">
+        <div className="space-y-1">
+          <h4 className="text-sm font-medium">
+            <T>Development quality</T>
+          </h4>
+          <div className="flex flex-wrap gap-1">
+            {(["rapid", "balanced", "production"] as const).map((delivery) => (
+              <Button
+                key={delivery}
+                size="sm"
+                variant={(a.delivery ?? "balanced") === delivery ? "default" : "ghost"}
+                aria-pressed={(a.delivery ?? "balanced") === delivery}
+                onClick={() => set({ ...a, delivery })}
+              >
+                {
+                  {
+                    rapid: gt`Rapid prototype`,
+                    balanced: gt`Balanced`,
+                    production: gt`Production`,
+                  }[delivery]
+                }
+              </Button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {
+              {
+                rapid: gt`Smoke tests and self-review. Independent review for blockers only.`,
+                balanced: gt`Targeted tests and one independent review per milestone. Repeat only for significant defects.`,
+                production: gt`Full verification and up to two independent reviews per milestone before release checks.`,
+              }[a.delivery ?? "balanced"]
+            }
+          </p>
+        </div>
+        <h4 className="text-sm font-medium">
+          <T>Model and agent presets</T>
+        </h4>
         <div className="flex flex-wrap gap-1">
           {(Object.keys(profiles) as Array<keyof typeof profiles>).map((key) => (
             <Button
@@ -281,6 +317,7 @@ export function ProjectAgents({ state, writable }: { state: ProjectOwnership; wr
                 }
                 set({
                   ...preset,
+                  delivery: a.delivery ?? "balanced",
                   individualApprovals: a.individualApprovals ?? false,
                   ...Object.fromEntries(
                     agentRoles.map((role) => [

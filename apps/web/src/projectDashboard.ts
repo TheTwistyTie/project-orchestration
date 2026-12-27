@@ -143,6 +143,33 @@ export function workspaceKey(environmentId: string, projectId: string) {
 }
 
 /** Only a confirmed successor replaces a departed thread. Equal titles and equal local IDs are not mirrors. */
+// Include only the exact child named by the owner's receipt, never the
+// remainder of a peer checkout with a similar title or repository.
+export function includeRemoteWorkers<
+  T extends { environmentId: string; id: string; archivedAt: unknown },
+>(
+  local: readonly T[],
+  shells: readonly T[],
+  parents: ReadonlyMap<string, string>,
+  readable: ReadonlySet<string>,
+) {
+  const seen = new Set(local.map((t) => workspaceKey(t.environmentId, t.id)));
+  const result = [...local];
+  for (const t of shells) {
+    const key = workspaceKey(t.environmentId, t.id);
+    if (
+      !parents.has(key) ||
+      seen.has(key) ||
+      !readable.has(t.environmentId) ||
+      t.archivedAt !== null
+    )
+      continue;
+    seen.add(key);
+    result.push(t);
+  }
+  return result;
+}
+
 export function projectThreads(
   threads: readonly EnvironmentThreadShell[],
   members: ReadonlySet<string>,

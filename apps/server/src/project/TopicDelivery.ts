@@ -10,6 +10,8 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { projectPolicy } from "./ProjectCapacity.ts";
 import { projectCandidates } from "./ProjectJournal.ts";
+import { testScope } from "./Delivery.ts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { projectRecipient } from "@t3tools/shared/projectTopics";
 
 export function projectSupervisor(state: ProjectOwnership | undefined, id: ThreadId) {
@@ -101,14 +103,33 @@ export const topicNotice = Effect.fn("project.topicNotice")(function* (
     !(plan && plan.coordinator === parent && plan.assignment?.command === row.message)
   )
     return;
+  const changes = yield* sql<{
+    path: string;
+  }>`SELECT DISTINCT json_extract(payload_json,'$.fileName') path FROM orchestration_v2_projection_turn_items WHERE run_id=${run.id} AND thread_id=${run.threadId} AND type='file_change' AND json_type(payload_json,'$.fileName')='text' LIMIT 17`.pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const verification = testScope(
+    changes.map((c) => c.path),
+    state.agentSettings?.delivery === "production",
+  );
   const key = "project-report:" + run.id;
+  const report = formatThreadLink(
+    { environmentId: state.registry, threadId: run.threadId },
+    "Full report",
+  );
+  const milestone =
+    run.status !== "completed"
+      ? ""
+      : parent === state.coordinator.threadId
+        ? `For a substantial result, use send_to_user before dispatching more work. Summarize the outcome, your review, tests and remaining limits in a few sentences. Include this exact link to the source thread: ${report}. Skip duplicate or routine updates. `
+        : `Pass substantial results and this source link to the orchestrator in your own report: ${report}. `;
   return {
     type: "message.dispatch",
     commandId: CommandId.make(key),
     messageId: MessageId.make(key),
     threadId: parent,
     senderThreadId: run.threadId,
-    text: `Project topic ${run.threadId} ended run ${run.id} with status ${run.status}. Read its result with t3_thread_read, review blockers and report what matters to the user. ${parent === state.coordinator.threadId && run.status === "completed" ? "Use t3_project_goal action goals. If the result fulfills the objective, mark it complete with action complete, id " + run.threadId + " and run " + run.id + ". After review, recheck approved dependencies and dispatch newly ready work within capacity. If incomplete, coordinate remaining work." : ""} Do not wait or poll. This notice grants no approvals.`,
+    text: `Project topic ${run.threadId} ended run ${run.id} with status ${run.status}. Read its result with t3_thread_read, review blockers and report what matters to the user. ${milestone}${verification} ${parent === state.coordinator.threadId && run.status === "completed" ? "Use t3_project_goal action goals. If the result fulfills the objective, mark it complete with action complete, id " + run.threadId + " and run " + run.id + ". After review, recheck approved dependencies and dispatch newly ready work within capacity. If incomplete, coordinate remaining work." : ""} Do not wait or poll. This notice grants no approvals.`,
     notification: {
       source: { kind: "system" },
       outcome: "unknown",

@@ -124,7 +124,9 @@ export function makePlan<E>(
           commandId: CommandId.make(op.key),
           messageId: MessageId.make(op.key),
           threadId: coordinator.threadId,
-          text: "The approved project became idle. Reconcile current goals, latest review results and delivery receipts. Verify completed work before accepting it. Only queue ready approved work with no prior delivery. Respect stops, holds, limits and approvals. Do not retry blocked assignments or poll. Tell the user what resumed or exactly why progress stopped.",
+          text: op.key.includes(":stale:")
+            ? "A worker has shown no progress for twenty minutes. Check current activity and background commands. Do not interrupt, restart, or duplicate work. If intervention is needed, tell the user which topic is affected and why. Otherwise end the turn."
+            : "The approved project became idle. Reconcile current goals, latest review results and delivery receipts. Verify completed work before accepting it. Only queue ready approved work with no prior delivery. Respect stops, holds, limits and approvals. Do not retry blocked assignments or poll. Tell the user what resumed or exactly why progress stopped.",
           attachments: [],
           createdBy: "agent",
           creationSource: "server",
@@ -199,7 +201,11 @@ export function makePlan<E>(
         );
         for (const [index, section] of op.outline.sections.entries()) {
           const name = section.title.trim().toLowerCase();
-          const after = section.after ?? [];
+          const after = [
+            ...(section.after ?? []),
+            ...(section.softAfter ?? []),
+            ...(section.milestoneAfter ?? []),
+          ];
           const existing = section.dependsOn ?? [];
           if (
             names.has(name) ||
@@ -249,6 +255,7 @@ export function makePlan<E>(
             const dependsOn = [
               ...(section.dependsOn ?? []),
               ...(section.after ?? []).map((n) => ids[n - 1]!),
+              ...(section.milestoneAfter ?? []).map((n) => ids[n - 1]!),
             ];
             if (
               section.dependsOn?.some(
@@ -273,6 +280,12 @@ export function makePlan<E>(
               priority: section.priority ?? 4,
               kind: section.kind ?? "task",
               dependsOn,
+              ...(section.softAfter?.length
+                ? { advisory: section.softAfter.map((n) => ids[n - 1]!) }
+                : {}),
+              ...(section.milestoneAfter?.length
+                ? { milestones: section.milestoneAfter.map((n) => ids[n - 1]!) }
+                : {}),
               modelSelection: yield* resolveModel(section.autoTarget),
               ...(section.autoTarget ? { modelReason: section.autoTarget.reason } : {}),
             });

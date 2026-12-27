@@ -1,3 +1,4 @@
+import { workImportance } from "./WorkImportance.ts";
 import type { ProjectOwnership } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -107,12 +108,13 @@ export const oversight = Effect.fn("project.oversight")(function* (
     id: string;
     status: string;
     remote: number;
+    importance: 2 | 3 | 4 | 5 | null;
     agent: string;
     started: string | null;
     child: string | null;
     run: string | null;
     native: number;
-  }>`SELECT json_extract(s.payload_json,'$.origin')='provider_native' native,s.started_at started,json_array(s.subagent_id,s.run_id,s.started_at,s.child_thread_id,json_extract(s.payload_json,'$.remoteChild.environmentId'),s.status) agent,s.thread_id id,s.status,json_extract(s.payload_json,'$.remoteChild') IS NOT NULL remote,s.child_thread_id child,s.run_id run FROM orchestration_v2_projection_subagents s JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id WHERE t.deleted_at IS NULL AND ${sql.in("t.project_id", state.members)}`;
+  }>`SELECT json_extract(s.payload_json,'$.importance') importance,json_extract(s.payload_json,'$.origin')='provider_native' native,s.started_at started,json_array(s.subagent_id,s.run_id,s.started_at,s.child_thread_id,json_extract(s.payload_json,'$.remoteChild.environmentId'),s.status) agent,s.thread_id id,s.status,json_extract(s.payload_json,'$.remoteChild') IS NOT NULL remote,s.child_thread_id child,s.run_id run FROM orchestration_v2_projection_subagents s JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id WHERE t.deleted_at IS NULL AND ${sql.in("t.project_id", state.members)}`;
   const unsafe = new Set<string>();
   for (const sub of subagents) {
     const parent = threads.get(sub.id);
@@ -122,7 +124,12 @@ export const oversight = Effect.fn("project.oversight")(function* (
     if (active && sub.remote) parent.remoteActive++;
     const source = sub.agent;
     if (sub.child && threads.has(sub.child)) link(sub.child, sub.id);
-    if (sub.remote || (sub.child && !threads.has(sub.child))) {
+    if (sub.remote && (active || sub.status === "completed")) {
+      // Remote children are tracked by their parent-side follower, not local thread rows.
+      if (active) unsafe.add(sub.id);
+      continue;
+    }
+    if (!sub.remote && sub.child && !threads.has(sub.child)) {
       if (!active && resolved(sub.id, source, "unavailable")) continue;
       parent.issues.add("Child unavailable");
     } else if (["failed", "cancelled", "interrupted"].includes(sub.status)) {
@@ -173,12 +180,17 @@ export const oversight = Effect.fn("project.oversight")(function* (
       for (const parent of parents.get(id) ?? []) chain.add(parent);
     }
   }
-  return [...threads.values()].map((t) => ({
+  const signals = [...threads.values()].map((t) => ({
     reviewRevision: reviewRevision.get(t.id) ?? 0,
     ...t,
     issues: [...t.issues],
     childBlocked:
       children.has(t.id) || (unsafe.has(t.id) && t.status === "completed" && !t.issues.size),
+  }));
+  const ratings = workImportance(state.topics?.rows ?? [], signals, subagents);
+  return signals.map((t) => ({
+    ...t,
+    ...(ratings.has(t.id) ? { importance: ratings.get(t.id)! } : {}),
   }));
 });
 

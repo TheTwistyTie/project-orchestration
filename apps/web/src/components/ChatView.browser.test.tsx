@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   CommandId,
+  EnvironmentId,
   ProjectOwnershipError,
   NodeId,
   RuntimeRequestId,
@@ -2755,6 +2756,109 @@ it("dashboard displays host restrictions on reopen and keeps drafts unsent", asy
   );
 });
 
+it("dashboard groups pinned coordinator workers and drops resolved dependencies", async () => {
+  // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
+  const { default: styles } = await import("~/index.css?inline");
+  const coordinator = {
+    ...threadWithHistory("project-coordinator:atlas", 1),
+    runtimeMode: "approval-required" as const,
+  };
+  const topics = ["Engine", "Wildlife", "QA"].map((name) => threadWithHistory(name, 1));
+  const worker = { ...threadWithHistory("Review", 1), providerSubagentOf: coordinator.id };
+  using _environment = installFakeEnvironment([coordinator, ...topics, worker], {
+    projectDashboard: true,
+    acceptCommands: true,
+  });
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      rows: [],
+      remoteWorkers: [
+        {
+          parent: coordinator.id,
+          topic: topics[1]!.id,
+          environmentId: EnvironmentId.make("mac-remote"),
+          threadId: ThreadId.make("test-remote"),
+          title: "Verify on Mac",
+          label: "Studio Mac",
+          updatedAt: "2026-12-24T00:00:00Z",
+          status: "running",
+        },
+      ],
+      objectives: topics.map((t, i) => ({
+        id: t.id,
+        accepted: i === 0,
+        ready: i === 1,
+        canAccept: false,
+        blockers: i === 2 ? [topics[1]!.id] : [],
+      })),
+    }),
+  );
+  using _ownership = answerRpc(WS_METHODS.subscribeProjectOwnership, () =>
+    Stream.make({
+      owner: PROJECT_ID,
+      registry: ENVIRONMENT_ID,
+      members: [PROJECT_ID],
+      logicalId: "atlas",
+      revision: 1,
+      topics: {
+        version: 1,
+        journal: [],
+        undo: null,
+        rows: topics.map((t) => ({
+          id: t.id,
+          kind: "task",
+          priority: t.id === topics[0]?.id ? 2 : 3,
+          parent: null,
+          supervisor: coordinator.id,
+          references: [],
+          dependsOn: t === topics[2] ? [topics[0]!.id, topics[1]!.id] : [],
+        })),
+      },
+      coordinator: { ready: true, threadId: coordinator.id },
+    }),
+  );
+  await page.viewport(1440, 900);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    projectDashboardEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/dashboard/${ENVIRONMENT_ID}/${PROJECT_ID}`] }),
+  );
+  await router.load();
+  await using _app = await render(
+    <>
+      <style>{styles}</style>
+      <AppRoot router={router} />
+    </>,
+    { router: false },
+  );
+  await expect.element(page.getByText("Verify on Mac", { exact: true })).toBeVisible();
+  await page.viewport(390, 844);
+  const nav = page.getByRole("navigation", { name: "Dashboard views" });
+  await expect.element(nav).toBeVisible();
+  await expect.element(page.getByText("Verify on Mac", { exact: true })).not.toBeVisible();
+  await nav.getByRole("button", { name: "Work" }).click();
+  await expect.element(page.getByText("Verify on Mac", { exact: true })).toBeVisible();
+  await nav.getByRole("button", { name: "Chat" }).click();
+  await page.viewport(1440, 900);
+  const toggle = page.getByRole("button", { name: "Collapse Orchestrator workers" });
+  await expect.element(toggle).toBeVisible();
+  await expect.element(page.getByText("Thread Review", { exact: true }).first()).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Depends on Thread Wildlife" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Depends on Thread Engine" }))
+    .toHaveLength(0);
+  await toggle.click();
+  await expect.element(page.getByText("Thread Review", { exact: true })).toHaveLength(0);
+  await page.getByRole("button", { name: "Expand Orchestrator workers" }).click();
+  await expect.element(page.getByText("Thread Review", { exact: true }).first()).toBeVisible();
+});
+
 it("dashboard loads only the missing family among 500 organized threads", async () => {
   // The virtualized thread list needs the dashboard's actual layout to measure its viewport.
   const { default: styles } = await import("~/index.css?inline");
@@ -2772,6 +2876,22 @@ it("dashboard loads only the missing family among 500 organized threads", async 
     acceptCommands: true,
     holdCommand: (cmd) => cmd.type === "thread.runtime-mode.set" && cmd.runtimeMode === "auto",
   });
+  using _queueSnapshot = answerRpc(WS_METHODS.projectQueue, () =>
+    Effect.succeed({
+      at: 12345,
+      rows: [],
+      oversight: topics.slice(0, 2).map((topic, index) => ({
+        id: topic.id,
+        title: topic.title,
+        issues: [],
+        status: index ? "running" : "completed",
+        run: "scale-" + index,
+        childBlocked: Boolean(index),
+        archived: false,
+        importance: index ? 2 : null,
+      })),
+    }),
+  );
   const reads: ThreadId[] = [];
   using _families = answerRpc(
     ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
@@ -2829,6 +2949,7 @@ it("dashboard loads only the missing family among 500 organized threads", async 
   const list = document.querySelector(".dashboard-thread-list")!;
   expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth + 1);
   await expect.element(page.getByRole("img", { name: "Importance: High" }).first()).toBeVisible();
+  await expect.element(page.getByRole("img", { name: "Importance: Critical" })).toBeVisible();
   const bottom = list.getBoundingClientRect().bottom;
   const visibleRows = Array.from(list.querySelectorAll("[data-dashboard-navigate]")).filter(
     (row) =>
@@ -2840,6 +2961,8 @@ it("dashboard loads only the missing family among 500 organized threads", async 
   await expect
     .element(page.getByRole("button", { name: "Edit Thread Scale-0", exact: true }))
     .toBeVisible();
+  await expect.element(page.getByText("Complete", { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByRole("img", { name: "Importance: Critical" })).toHaveLength(0);
   expect(new Set(reads)).toEqual(new Set([topics[0]!.id]));
   console.info(
     "Dashboard scale sample in ms",

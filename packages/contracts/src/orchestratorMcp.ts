@@ -198,6 +198,36 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
+  remoteTopic: Schema.optional(
+    ThreadId.annotate({
+      description:
+        "Approved topic id for a bounded linked-device assignment. Only its coordinator or the topic itself may dispatch. The caller remains supervisor.",
+    }),
+  ),
+  reviewOf: Schema.optional(
+    ThreadId.annotate({ description: "Topic thread id being independently reviewed." }),
+  ),
+  reviewReason: Schema.optional(
+    Schema.String.check(Schema.isMinLength(12), Schema.isMaxLength(600)).annotate({
+      description: "Evidence of a significant defect requiring an extra review.",
+    }),
+  ),
+  changedFiles: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(512))).check(Schema.isMaxLength(128)),
+  ),
+  useLinkedWorker: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "True selects a linked host for authorized, portable work on published HEAD. Choose target providerInstanceId and model from linkedWorkers. False explicitly runs locally for local files, unpublished changes or device constraints.",
+    }),
+  ),
+  workerPlatform: Schema.optional(Schema.Literals(["darwin", "win32", "linux"])),
+  importance: Schema.optional(
+    Schema.Literals([2, 3, 4, 5]).annotate({
+      description:
+        "Remaining task importance. 2 critical, 3 high, 4 normal, 5 low. Defaults to the parent. Independent of queue order.",
+    }),
+  ),
   role: Schema.optional(OrchestratorMcpTaskRole),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
@@ -899,6 +929,26 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
+  rankedWorkers: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        platform: Schema.String,
+        providers: Schema.Array(Schema.String),
+        targets: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              providerInstanceId: Schema.String,
+              models: Schema.Array(Schema.String),
+            }),
+          ),
+        ),
+        cpu: Schema.NullOr(Schema.Number),
+        memory: Schema.Number,
+        pressure: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
   environmentId: EnvironmentId,
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
   /** What to do when the machine the user means is not among `links`. */
@@ -908,6 +958,17 @@ export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  linkedWorkers: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        platform: Schema.String,
+        targets: Schema.Array(
+          Schema.Struct({ providerInstanceId: Schema.String, models: Schema.Array(Schema.String) }),
+        ),
+      }),
+    ),
+  ),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),

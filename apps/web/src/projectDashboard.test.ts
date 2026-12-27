@@ -1,3 +1,4 @@
+import { includeRemoteWorkers, workspaceKey as remoteKey } from "./projectDashboard";
 import { coordinatorReceipt } from "./projectCoordinatorDelivery";
 import {
   MessageId,
@@ -287,4 +288,13 @@ it("distinguishes actual starts from parallel planned waves and unknown prerequi
   ]);
   expect(Object.fromEntries(starts)).toEqual({ first: 1, tie: 1, late: 2 });
   expect(Object.fromEntries(steps)).toEqual({ first: 1, tie: 1, late: 1, second: 2, final: 3 });
+});
+
+it("keeps the remote child scoped to its authorized host even on colliding ids", () => {
+  const pc = { environmentId: "pc", id: "identical", archivedAt: null };
+  const mac = { ...pc, environmentId: "mac" };
+  const refs = new Map([[remoteKey("mac", mac.id), "parent"]]);
+  const shells = [pc, mac, mac, { ...mac, id: "other" }];
+  expect(includeRemoteWorkers([pc], shells, refs, new Set(["pc"]))).toEqual([pc]);
+  expect(includeRemoteWorkers([pc], shells, refs, new Set(["mac"]))).toEqual([pc, mac]);
 });

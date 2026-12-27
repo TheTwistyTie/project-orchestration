@@ -66,7 +66,7 @@ export function ProjectNavigation({
   const names = { plans: gt`Plans`, messages: gt`Queue` };
   return (
     <nav className="project-view-tabs" aria-label={gt`Project views`}>
-      <button type="button" aria-pressed={!section} onClick={onThreads}>
+      <button data-main-tab type="button" aria-pressed={!section} onClick={onThreads}>
         <MessagesSquareIcon />
         <T>Threads</T>
       </button>
@@ -77,6 +77,7 @@ export function ProjectNavigation({
           <button
             type="button"
             key={id}
+            data-main-tab={id === "plans" ? true : undefined}
             aria-description={titles[id]}
             aria-pressed={section === id}
             onClick={() => props.onSection(id)}

@@ -1,3 +1,4 @@
+import { projectMetrics } from "./ProjectMetrics.ts";
 import { projectHealth } from "./ProjectHealth.ts";
 import { workload } from "./ProjectCapacity.ts";
 import { evaluateObjectives } from "./ProjectObjectives.ts";
@@ -95,7 +96,13 @@ export function makeProjectQueue(
       const byId = new Map(signals.map((t) => [t.id, t]));
       for (const item of objectives)
         if (item.blockers.length) byId.get(item.id)?.issues.push("Blocked by prerequisite");
+      const metrics = yield* projectMetrics(sql, state, at).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const remoteWorkers = yield* projectWorkers(sql, state);
       return yield* decode({
+        remoteWorkers,
+        ...(metrics ? { metrics } : {}),
         ...(health ? { health } : {}),
         objectives,
         oversight: signals,
@@ -127,3 +134,29 @@ export function makeProjectQueue(
     ),
   );
 }
+
+const validWorkerList = Schema.is(ProjectQueueSnapshot.fields.remoteWorkers);
+export const projectWorkers = Effect.fn("ProjectQueue.workers")(function* (
+  sql: SqlClient.SqlClient,
+  state: ProjectOwnership,
+) {
+  const workers = yield* sql<NonNullable<typeof ProjectQueueSnapshot.Type.remoteWorkers>[number]>`
+ SELECT s.thread_id parent,json_extract(s.payload_json,'$.remoteChild.topicId') topic,
+ json_extract(s.payload_json,'$.remoteChild.environmentId') environmentId,
+ json_extract(s.payload_json,'$.remoteChild.threadId') threadId,
+ json_extract(s.payload_json,'$.remoteChild.label') label,
+ coalesce(json_extract(s.payload_json,'$.remoteChild.title'),json_extract(s.payload_json,'$.title'),'Remote worker') title,
+ s.status,s.updated_at updatedAt
+ FROM orchestration_v2_projection_subagents s JOIN orchestration_v2_projection_threads t ON s.thread_id=t.thread_id
+ WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND ${sql.in("t.project_id", state.members)}
+ AND json_type(s.payload_json,'$.remoteChild')='object' ORDER BY s.started_at DESC,s.rowid DESC`;
+  const seen = new Set<string>();
+  return workers.filter((w) => {
+    // Legacy receipts can identify only the host. They cannot open a thread.
+    if (!validWorkerList([w])) return false;
+    const key = JSON.stringify([w.environmentId, w.threadId]);
+    if (seen.has(key) || w.environmentId === state.registry) return false;
+    seen.add(key);
+    return true;
+  });
+});

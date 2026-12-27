@@ -61,6 +61,9 @@ type Props = {
   writable: boolean;
   all: readonly Thread[];
   visible: readonly Thread[];
+  remoteParents?: ReadonlyMap<string, string>;
+  blockers: ReadonlyMap<ThreadId, readonly ThreadId[]>;
+  importance: (id: ThreadId) => TopicRow["priority"] | null | undefined;
   firstStart: (id: ThreadId) => string | null | undefined;
   band: (t: Thread) => number;
   filtered: boolean;
@@ -98,6 +101,9 @@ export function ProjectTopics({
   writable,
   all,
   visible,
+  remoteParents,
+  importance,
+  blockers,
   firstStart,
   band,
   filtered,
@@ -252,15 +258,32 @@ export function ProjectTopics({
   const folds = filtered ? filteredFolds : collapsed;
   const children = new Map<string, Thread[]>();
   const keys = new Set(visible.map((t) => workspaceKey(t.environmentId, t.id)));
+  // A pinned or filtered parent is absent from the list, but its children still form a family.
+  const byKey = new Map(all.map((t) => [workspaceKey(t.environmentId, t.id), t]));
+  const headers = new Set<string>();
   const roots: Thread[] = [];
   for (const t of visible) {
     const pid = parent(t);
-    const key = pid ? workspaceKey(t.environmentId, pid) : "";
-    if (!keys.has(key)) roots.push(t);
-    else children.set(key, [...(children.get(key) ?? []), t]);
+    const key =
+      remoteParents?.get(workspaceKey(t.environmentId, t.id)) ??
+      (pid ? workspaceKey(t.environmentId, pid) : "");
+    const context = byKey.get(key);
+    if (!keys.has(key) && !context) {
+      roots.push(t);
+      continue;
+    }
+    if (context && !keys.has(key) && !headers.has(key)) {
+      headers.add(key);
+      roots.push(context);
+    }
+    children.set(key, [...(children.get(key) ?? []), t]);
   }
   const flat: { t: Thread; depth: number; key: string; folded: boolean; count: number }[] = [];
-  const priority = (t: Thread) => (local(t) ? (rows.get(t.id)?.priority ?? 3) : 3);
+  const priority = (t: Thread) => {
+    if (!local(t)) return undefined;
+    const current = importance(t.id);
+    return current === undefined ? rows.get(t.id)?.priority : current;
+  };
   const visited = new Set<string>();
   function visit(t: Thread, depth: number) {
     const key = workspaceKey(t.environmentId, t.id);
@@ -278,19 +301,20 @@ export function ProjectTopics({
     const known = urgent.get(key);
     if (known !== undefined) return known;
     urgent.set(key, false);
-    const result = attention(t) || (children.get(key) ?? []).some(needsPerson);
+    const result =
+      (!headers.has(key) && attention(t)) || (children.get(key) ?? []).some(needsPerson);
     urgent.set(key, result);
     return result;
   }
   const familyBand = familyActivityRank<Thread>(
     (t) => children.get(workspaceKey(t.environmentId, t.id)) ?? [],
-    band,
+    (t) => (headers.has(workspaceKey(t.environmentId, t.id)) ? Infinity : band(t)),
   );
   const compare = (a: Thread, b: Thread) =>
     familyBand(a) - familyBand(b) ||
     Number(needsPerson(b)) - Number(needsPerson(a)) ||
     step(a) - step(b) ||
-    priority(a) - priority(b);
+    (priority(a) ?? Infinity) - (priority(b) ?? Infinity);
   for (const t of roots.sort(compare)) visit(t, 0);
   const target = editor?.parent ?? coordinator;
   const destination = target ? registry.get(target) : undefined;
@@ -303,14 +327,34 @@ export function ProjectTopics({
       )}
       {sections.has("plans") && (
         <ControlPane active={section === "plans"}>
-          <ProjectPlanPanel
-            titles={registry}
-            key={"plans:" + workspaceKey(host, state.logicalId)}
-            state={state}
-            label={label}
-            unverified={unverified}
-            open={open}
-          />
+          {!writable ? (
+            <div className="space-y-2 p-3 text-sm">
+              {state.plans?.some((plan) => plan.approval) ? (
+                state.plans
+                  .filter((plan) => plan.approval)
+                  .map((plan) => (
+                    <details key={plan.id} className="rounded-lg border p-3">
+                      <summary className="cursor-pointer font-medium">{plan.title}</summary>
+                      <p className="mt-2 whitespace-pre-line text-muted-foreground">
+                        {plan.objective}
+                      </p>
+                    </details>
+                  ))
+              ) : (
+                <T>No approved plans yet</T>
+              )}
+            </div>
+          ) : (
+            <ProjectPlanPanel
+              importance={importance}
+              titles={registry}
+              key={"plans:" + workspaceKey(host, state.logicalId)}
+              state={state}
+              label={label}
+              unverified={unverified}
+              open={open}
+            />
+          )}
         </ControlPane>
       )}
       {sections.has("decisions") && (
@@ -682,7 +726,37 @@ export function ProjectTopics({
           extraData={{ selected, editor, rows, render }}
           keyExtractor={(r) => r.key}
           renderItem={({ item: { t, key, count, folded, depth } }) => {
+            if (headers.has(key)) {
+              const title = local(t) && t.id === coordinator ? gt`Orchestrator workers` : t.title;
+              return (
+                <button
+                  type="button"
+                  aria-expanded={!folded}
+                  aria-label={(folded ? gt`Expand` : gt`Collapse`) + " " + title}
+                  className="flex w-full items-center gap-2 rounded px-2 py-2 text-xs font-medium hover:bg-muted"
+                  onClick={() =>
+                    (filtered ? setFilteredFolds : collapse)(
+                      folded ? folds.filter((i) => i !== key) : [...folds, key],
+                    )
+                  }
+                >
+                  <ChevronRightIcon className={folded ? "size-3.5" : "size-3.5 rotate-90"} />
+                  <span className="truncate">{title}</span>
+                  <span className="text-muted-foreground">{count}</span>
+                  {needsPerson(t) ? (
+                    <span className="ml-auto text-warning-foreground">
+                      <T>Needs attention</T>
+                    </span>
+                  ) : familyBand(t) === 0 ? (
+                    <span className="ml-auto text-muted-foreground">
+                      <T>Working</T>
+                    </span>
+                  ) : null}
+                </button>
+              );
+            }
             const r = local(t) ? rows.get(t.id) : undefined;
+            const level = priority(t);
             const assigned = supervisor(t);
             const canEdit =
               writable &&
@@ -690,12 +764,17 @@ export function ProjectTopics({
               !t.id.startsWith("independent:") &&
               !t.id.startsWith("project-coordinator:");
             const origin =
+              local(t) &&
               t.lineage?.relationshipToParent === "subagent" &&
               t.lineage.parentThreadId !== assigned
                 ? t.lineage.parentThreadId
                 : null;
             const linked = r
-              ? [...new Set([...r.references, ...r.dependsOn])].filter((i) => registry.has(i))
+              ? [...new Set([...r.references, ...r.dependsOn])].filter(
+                  (i) =>
+                    registry.has(i) &&
+                    (!r.dependsOn.includes(i) || (blockers.get(t.id) ?? r.dependsOn).includes(i)),
+                )
               : [];
             // The tree already shows the usual supervisor. Name one only when it differs.
             const other =
@@ -745,25 +824,28 @@ export function ProjectTopics({
                       <ChevronRightIcon className={folded ? "size-3.5" : "size-3.5 rotate-90"} />
                     </button>
                   ) : null,
-                  priority: r?.kind
-                    ? {
-                        level: r.priority,
-                        name: priorityNames[r.priority],
-                        label: gt`Importance: ${{ name: priorityNames[r.priority] }}`,
-                      }
-                    : undefined,
+                  priority:
+                    level != null && (r?.kind || t.lineage?.relationshipToParent === "subagent")
+                      ? {
+                          level,
+                          name: priorityNames[level],
+                          label: gt`Importance: ${{ name: priorityNames[level] }}`,
+                        }
+                      : undefined,
                   meta: [
-                    r?.kind === "persistent"
-                      ? gt`Persistent topic`
-                      : r?.kind
-                        ? gt`Task topic`
-                        : depth
-                          ? gt`Subthread`
-                          : t.lineage?.relationshipToParent === "subagent"
-                            ? t.lineage.parentThreadId === coordinator
-                              ? gt`Orchestrator worker`
-                              : gt`Subagent of ${{ parentName: name(t.lineage.parentThreadId) }}`
-                            : gt`Thread`,
+                    remoteParents?.has(key)
+                      ? gt`Remote worker`
+                      : r?.kind === "persistent"
+                        ? gt`Persistent topic`
+                        : r?.kind
+                          ? gt`Task topic`
+                          : depth
+                            ? gt`Subthread`
+                            : t.lineage?.relationshipToParent === "subagent"
+                              ? t.lineage.parentThreadId === coordinator
+                                ? gt`Orchestrator worker`
+                                : gt`Subagent of ${{ parentName: name(t.lineage.parentThreadId) }}`
+                              : gt`Thread`,
                     r?.kind && starts.has(t.id)
                       ? gt`Started #${{ position: starts.get(t.id)! }}`
                       : r?.kind && steps.has(t.id) && !t.latestRun

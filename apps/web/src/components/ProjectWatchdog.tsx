@@ -83,7 +83,7 @@ function Monitor({ host, id, title }: { host: EnvironmentId; id: ProjectId; titl
         }
       }
     };
-    notify(message, "warning");
+    if (!health.recover) notify(message, "warning");
     if (health.recover)
       void change({
         environmentId: host,

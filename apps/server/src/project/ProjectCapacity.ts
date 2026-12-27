@@ -24,6 +24,19 @@ export function admission(sql: SqlClient.SqlClient) {
   }
   return gate.withPermits(1);
 }
+// Only the slot reservation holds the shared admission gate. A slow peer must
+// never block user messages, local launches or assignments to unrelated projects.
+const starting = new WeakMap<SqlClient.SqlClient, Map<string, number>>();
+export function reserveRemote(sql: SqlClient.SqlClient, logicalId: string) {
+  const slots = starting.get(sql) ?? new Map<string, number>();
+  starting.set(sql, slots);
+  slots.set(logicalId, (slots.get(logicalId) ?? 0) + 1);
+  return Effect.sync(() => {
+    const remaining = (slots.get(logicalId) ?? 1) - 1;
+    if (remaining) slots.set(logicalId, remaining);
+    else slots.delete(logicalId);
+  });
+}
 const deny = (message: string) => new ProjectOwnershipError({ message });
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(ProjectOwnership));
 export const workload = Effect.fn("project.workload")(function* (
@@ -34,6 +47,11 @@ export const workload = Effect.fn("project.workload")(function* (
   const [row] = yield* sql<{
     busy: number;
   }>`SELECT count(*) busy FROM orchestration_v2_projection_threads t WHERE ${sql.in("t.project_id", state.members)} AND t.thread_id!=${state.coordinator?.threadId ?? ""} AND t.deleted_at IS NULL AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') AND (r.status!='queued' OR (coalesce(json_extract(t.payload_json,'$.queueControl.paused'),0)=0 AND coalesce(json_extract(r.payload_json,'$.queueHeld'),0)=0)))`;
+  // A linked child has no local run. Its durable parent-side record owns the slot
+  // even while the peer is disconnected or waiting on a human.
+  const [remote] = yield* sql<{
+    busy: number;
+  }>`SELECT count(*) busy FROM orchestration_v2_projection_subagents s JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id WHERE ${sql.in("t.project_id", state.members)} AND s.status IN ('pending','waiting','running') AND json_extract(s.payload_json,'$.remoteChild.environmentId') IS NOT NULL`;
   const held =
     state.plans?.flatMap((p) =>
       p.assignment && p.status === "created" && p.id !== own ? [p.assignment.command] : [],
@@ -44,7 +62,7 @@ export const workload = Effect.fn("project.workload")(function* (
   const reserved = held.length - received.filter((r) => r.status === "accepted").length;
   if (!row) return yield* deny("Workload unknown.");
   return {
-    busy: row.busy,
+    busy: row.busy + (remote?.busy ?? 0) + (starting.get(sql)?.get(state.logicalId) ?? 0),
     rejected: received.filter((r) => r.status === "rejected").length,
     reserved,
     unconfirmed:
@@ -177,9 +195,12 @@ export const checkAgent = Effect.fn("project.checkAgent")(function* (
     )
       return yield* deny("Review the increased permissions before dispatch.");
     if (topic)
-      yield* checkPrerequisites(sql, state, [
-        ...new Set([...topic.dependsOn, ...(plan?.dependsOn ?? [])]),
-      ]);
+      yield* checkPrerequisites(
+        sql,
+        state,
+        [...new Set([...topic.dependsOn, ...(plan?.dependsOn ?? [])])],
+        target,
+      );
   }
   // A verified parent question to the coordinator does not occupy a worker slot.
   if (question === state.coordinator.threadId && state.capacity?.limit !== 0) return;

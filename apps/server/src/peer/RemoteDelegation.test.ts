@@ -1,3 +1,4 @@
+import * as WorkerGit from "../vcs/GitVcsDriver.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -50,6 +51,9 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import { agentPreset } from "@t3tools/shared/projectCoordinator";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -116,6 +120,8 @@ interface BoxThread {
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
+  readonly staleOrigin: Ref.Ref<boolean>;
+  readonly strategy: Ref.Ref<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -173,6 +179,8 @@ const makeBoxThread = Effect.gen(function* () {
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
+    staleOrigin: yield* Ref.make(false),
+    strategy: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -695,6 +703,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
             Effect.flatMap((runless) =>
               Ref.set(thread.launched, input.threadId!).pipe(
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
+                Effect.andThen(Ref.set(thread.strategy, input.workspaceStrategy)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
                 Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
                 Effect.andThen(
@@ -751,6 +760,21 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Layer.provide(FetchHttpClient.layer),
   );
   return Layer.mergeAll(
+    McpHttpServer.layerEnvironmentToolkit.pipe(
+      Layer.provide(layerBoxEnv),
+      Layer.provide(
+        Layer.succeed(HostResources.HostResources, {
+          read: Effect.succeed({
+            cpuCount: 8,
+            cpuUtilization: 0.1,
+            availableMemoryBytes: 8000000000,
+            totalMemoryBytes: 16000000000,
+          }),
+          readPressure: Effect.succeed(HostResources.CALM),
+        } as unknown as HostResources.HostResources["Service"]),
+      ),
+      Layer.provide(Layer.succeed(McpSignIn.McpSignIn, {} as McpSignIn.McpSignIn["Service"])),
+    ),
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
@@ -758,6 +782,20 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Layer.provide(DocumentText.layer),
     Layer.provide(layerBoxThreads),
     Layer.provide(layerBoxLaunches),
+    Layer.provide(
+      Layer.effect(
+        WorkerGit.GitVcsDriver,
+        Effect.map(WorkerGit.GitVcsDriver, (real) =>
+          WorkerGit.GitVcsDriver.of({
+            ...real,
+            fetchRefCommit: ({ ref }) =>
+              Ref.get(thread.staleOrigin).pipe(
+                Effect.map((stale) => ({ commitSha: stale ? "b".repeat(40) : ref })),
+              ),
+          }),
+        ),
+      ),
+    ),
     Layer.provide(
       Layer.effect(
         ManagedProjectFolders.ManagedProjectFolders,
@@ -895,6 +933,29 @@ const makeLaptop = (
       },
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+      Layer.provide(layerDatabase),
+      Layer.provide(
+        Layer.effect(
+          WorkerGit.GitVcsDriver,
+          Effect.map(WorkerGit.GitVcsDriver, (real) =>
+            WorkerGit.GitVcsDriver.of({
+              ...real,
+              resolveCommit: () => Effect.succeed({ commitSha: "a".repeat(40) }),
+            }),
+          ),
+        ),
+      ),
+      Layer.provide(
+        Layer.effect(
+          ProjectService.ProjectService,
+          Effect.map(ProjectService.ProjectService, (real) =>
+            ProjectService.ProjectService.of({
+              ...real,
+              getById: () => Effect.succeedSome(laptopProject),
+            }),
+          ),
+        ),
+      ),
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
@@ -1379,6 +1440,112 @@ it.effect("preserves remote observation guards with no active parent run", () =>
       expect(unacknowledged.subagents[0]?.completionDelivery?.state).not.toBe("acknowledged");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "dispatches an isolated registered project worker over Auto and reserves a slot",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a, database } = yield* setupDelegation({ access: "auto" });
+        const sql = Context.get(database, SqlClient.SqlClient);
+        const projectId = "project:laptop";
+        const preset = agentPreset("quality");
+        const record = {
+          agentSettings: {
+            ...preset,
+            worker: { ...preset.worker, auto: true },
+            qa: { ...preset.qa, auto: true },
+          },
+          version: 1,
+          registry: "laptop",
+          logicalId: "registered",
+          owner: projectId,
+          home: projectId,
+          members: [projectId],
+          pending: null,
+          revision: 1,
+          coordinator: {
+            projectId,
+            threadId: parentThreadId,
+            modelSelection,
+            ready: true,
+            runtimeMode: "auto",
+            automaticSummary: false,
+          },
+          capacity: {
+            agents: "coordinator",
+            limit: 1,
+            actor: "test",
+            device: "pc",
+            at: "now",
+            revision: 1,
+          },
+        };
+        yield* sql`INSERT INTO project_ownership VALUES ('registered',1,${JSON.stringify(record)})`;
+        yield* sql`INSERT INTO project_ownership_members VALUES (${projectId},'registered')`;
+        const input = {
+          clientRequestId: "managed-test",
+          importance: 4,
+          task: "Verify the checkout.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: boxClaude.instanceId,
+            model: "claude-sonnet-4-6",
+          },
+        };
+        const unapproved = yield* a.call("delegate_task", {
+          ...input,
+          remoteTopic: "unknown-topic",
+        });
+        expect(unapproved.isError).toBe(true);
+        expect(JSON.stringify(unapproved.content)).toContain("approved topic");
+        const caps = yield* a.call("orchestrator_capabilities", {});
+        expect(JSON.stringify(caps.content)).toContain("linkedWorkers");
+        const placement = yield* a.call("delegate_task", {
+          ...input,
+          role: "test",
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+        });
+        expect(JSON.stringify(placement.content)).toContain("Choose placement");
+        const wrong = yield* a.call("delegate_task", {
+          ...input,
+          target: { ...input.target, projectId: "project:box-other-1" },
+        });
+        expect(wrong.isError, JSON.stringify(wrong.content)).toBe(true);
+        yield* Ref.set(thread.staleOrigin, true);
+        const stale = yield* a.call("delegate_task", {
+          ...input,
+          clientRequestId: "missing-commit",
+        });
+        expect(stale.isError).toBe(true);
+        expect(JSON.stringify(stale.content)).toContain("source commit");
+        expect(yield* Ref.get(thread.strategy)).toBeNull();
+        yield* Ref.set(thread.staleOrigin, false);
+        const result = yield* a.call("delegate_task", {
+          ...input,
+          role: "test",
+          useLinkedWorker: true,
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.runtimeMode).toBe("approval-required");
+        expect(yield* Ref.get(thread.message)).toContain("Remote project worker");
+        const [recorded] = yield* sql<{
+          importance: number;
+        }>`SELECT json_extract(payload_json,'$.importance') importance FROM orchestration_v2_projection_subagents WHERE status='running'`;
+        expect(recorded?.importance).toBe(4);
+        expect(yield* Ref.get(thread.strategy)).toMatchObject({
+          type: "worktree",
+          baseRef: "a".repeat(40),
+          startFromOrigin: false,
+        });
+        expect((yield* a.call("delegate_task", input)).isError).toBe(false);
+        const duplicate = yield* a.call("delegate_task", { ...input, clientRequestId: "next" });
+        expect(duplicate.isError, JSON.stringify(duplicate.content)).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  30000,
 );
 
 it.effect("a task named only by environment inherits the parent's model, within the link", () =>

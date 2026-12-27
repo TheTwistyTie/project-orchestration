@@ -1,3 +1,4 @@
+import { workerInstructions } from "../project/AgentInstructions.ts";
 import {
   canonicalJsonDigest,
   CommandId,
@@ -16,7 +17,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
-  type ProjectId,
+  ProjectId,
   type ProviderInstanceId,
   ProviderDriverKind,
   type RunId,
@@ -107,6 +108,8 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
+      sourceCommit?: string,
+      delivery?: import("../project/Delivery.ts").Delivery,
     ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
@@ -195,26 +198,31 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     parentProjectId: ProjectId,
     requested: ProjectId | undefined,
+    managed: boolean,
   ) {
-    if (requested !== undefined) return requested;
+    if (requested !== undefined && !managed) return { projectId: requested };
     const here = yield* projects.getById(parentProjectId).pipe(
       Effect.map(Option.getOrUndefined),
       Effect.orElseSucceed(() => undefined),
     );
     // The project's own identity is a one-minute cache that reads blank when
     // cold, so resolve it here, as the other side's t3_project_list does.
-    const key =
+    const identity =
       here === undefined
-        ? undefined
-        : (yield* repositoryIdentities
-            .resolve(here.workspaceRoot)
-            .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
-    if (key === undefined) {
+        ? null
+        : yield* repositoryIdentities
+            .resolve(here.workspaceRoot, { refresh: true })
+            .pipe(Effect.orElseSucceed(() => null));
+    const key = managed
+      ? (identity?.origin?.canonicalKey ?? identity?.canonicalKey)
+      : identity?.canonicalKey;
+    if (!key)
       return yield* new OrchestratorMcpFailure({
         code: "target_required",
-        message: "Pass target.projectId: this thread's project has no repository to match there.",
+        message: managed
+          ? "This project needs a published Git origin before remote delegation. Ask the user before publishing."
+          : "Pass target.projectId: this thread's project has no repository to match there.",
       });
-    }
     const matches: Array<{ readonly id: ProjectId; readonly title: string }> = [];
     let cursor: number | null = 0;
     while (cursor !== null) {
@@ -224,11 +232,29 @@ const make = Effect.gen(function* () {
           limit: 100,
         });
       matches.push(
-        ...listed.projects.filter((project) => project.repositoryIdentity?.canonicalKey === key),
+        ...listed.projects.filter((project) => {
+          const repo = project.repositoryIdentity;
+          return (
+            (requested === undefined || project.id === requested) &&
+            (managed ? (repo?.origin?.canonicalKey ?? repo?.canonicalKey) : repo?.canonicalKey) ===
+              key
+          );
+        }),
       );
       cursor = listed.nextCursor;
     }
-    if (matches.length === 1) return matches[0]!.id;
+    if (matches.length === 1)
+      return { projectId: matches[0]!.id, ...(managed ? { workerRepository: key } : {}) };
+    if (managed && matches.length === 0) {
+      if (requested !== undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "The selected remote project does not match this project's Git origin. Check the device and repository.",
+        });
+      // A peer without managed preparation must fail closed, never default to another project.
+      return { projectId: ProjectId.make("horizon-worker-prepare"), workerRepository: key };
+    }
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message:
@@ -278,7 +304,8 @@ const make = Effect.gen(function* () {
   });
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
-    function* (scope, input) {
+    function* (scope, input, sourceCommit, delivery) {
+      const supervisedProject = sourceCommit !== undefined;
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
@@ -329,7 +356,7 @@ const make = Effect.gen(function* () {
           : undefined;
       // Only full access may pick an agent's own mode there, and the other side cannot see
       // that this thread already runs in one. Below that the task starts in the agent's default.
-      const options =
+      let options =
         target.options ??
         (inheritedOptions === undefined ||
         (parent.thread.runtimeMode === "full-access" &&
@@ -357,21 +384,62 @@ const make = Effect.gen(function* () {
         input.interactionMode === undefined || input.interactionMode === "inherit"
           ? undefined
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      const projectId = yield* resolveRemoteProject(
+      if (supervisedProject) {
+        const { providers } = yield* forwarding.call(
+          scope,
+          RemoteCapabilitiesTool,
+          target.environmentId,
+          { search: model },
+        );
+        const provider = providers.find((p) => p.providerInstanceId === instanceId);
+        if (!provider?.canRunChildTask || !provider.models.some((m) => m.id === model))
+          return yield* new OrchestratorMcpFailure({
+            code: "provider_unavailable",
+            message:
+              "This worker model is unavailable on the selected device. Check orchestrator_capabilities there and select an available model.",
+          });
+        if (provider.driverKind === "claudeAgent") {
+          const effort = options?.find((o) =>
+            ["reasoningEffort", "effort", "reasoning"].includes(o.id),
+          );
+          if (effort && !["low", "medium", "high"].includes(String(effort.value)))
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Choose low, medium or high Claude reasoning.",
+            });
+          options = [
+            ...(options ?? []).filter((o) => !["fastMode", "ultracode"].includes(o.id)),
+            ...(!effort ? [{ id: "effort", value: "high" }] : []),
+            { id: "fastMode", value: false },
+          ];
+        }
+      }
+      const destination = yield* resolveRemoteProject(
         scope,
         target.environmentId,
         parent.thread.projectId,
         target.projectId,
+        supervisedProject,
       );
       // One key for the launch there and the record here, so a retry finds both.
       // Both are scoped to the provider session, as every key a caller passes is:
       // the forwarder scopes the launch's, and the record's names it.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
-      const task = taskPrompt(input);
+      const task =
+        (supervisedProject
+          ? workerInstructions(input.role) + "\n" + (delivery?.instructions ?? "") + "\n\n"
+          : "") +
+        taskPrompt(input) +
+        (supervisedProject
+          ? "\n\nRemote project worker: base commit " +
+            sourceCommit +
+            ". Use only the assigned worktree. Verify the expected base revision before starting. If it is stale or missing, stop and report the discrepancy. Return your host, branch, base and result commit IDs, changed files, tests and unresolved blockers. Do not push, publish or merge without authorization."
+          : "");
       const title = input.title ?? parent.thread.title;
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
-          projectId,
+          ...destination,
+          ...(sourceCommit ? { workerCommit: sourceCommit } : {}),
           title,
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
@@ -411,6 +479,7 @@ const make = Effect.gen(function* () {
         `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
       );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
+        ...(supervisedProject && input.remoteTopic ? { topicId: input.remoteTopic } : {}),
         environmentId: target.environmentId,
         threadId: launched.threadId,
         label: link?.label ?? target.environmentId,
@@ -430,6 +499,8 @@ const make = Effect.gen(function* () {
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
           remoteChild,
+          ...(delivery?.reviewKey ? { reviewKey: delivery.reviewKey } : {}),
+          ...(input.importance === undefined ? {} : { importance: input.importance }),
           completionWake: input.mode === "wait" ? "settled_only" : "always",
         })
         .pipe(
@@ -522,6 +593,8 @@ const make = Effect.gen(function* () {
             environmentId,
             threadId: sent.threadId,
             label: finished.remoteChild.label,
+            ...(finished.remoteChild.topicId ? { topicId: finished.remoteChild.topicId } : {}),
+            ...(finished.remoteChild.title ? { title: finished.remoteChild.title } : {}),
             runId: sent.runId,
           },
           completionWake: "always",

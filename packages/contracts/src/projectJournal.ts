@@ -186,6 +186,30 @@ export const ProjectSafetyResult = Schema.Struct({
 export type ProjectSafetyResult = typeof ProjectSafetyResult.Type;
 
 export const ProjectQueueSnapshot = Schema.Struct({
+  remoteWorkers: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        parent: ThreadId,
+        topic: Schema.NullOr(ThreadId),
+        environmentId: EnvironmentId,
+        threadId: ThreadId,
+        label: Schema.String,
+        title: Schema.String,
+        status: Schema.String,
+        updatedAt: Schema.String,
+      }),
+    ),
+  ),
+  metrics: Schema.optionalKey(
+    Schema.Struct({
+      runs: NonNegativeInt,
+      agentMinutes: NonNegativeInt,
+      workers: NonNegativeInt,
+      remote: NonNegativeInt,
+      reviews: NonNegativeInt,
+      compactions: NonNegativeInt,
+    }),
+  ),
   health: Schema.optionalKey(
     Schema.Struct({
       status: Schema.Literals([
@@ -248,6 +272,7 @@ export const ProjectQueueSnapshot = Schema.Struct({
             }),
           ),
         ),
+        importance: Schema.optionalKey(Schema.NullOr(Schema.Literals([2, 3, 4, 5]))),
         firstStartedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
         childBlocked: Schema.Boolean,
         archived: Schema.Boolean,

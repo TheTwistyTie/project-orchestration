@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.4) · [Build Horizon Studio](horizon/README.md)
+[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.10) · [Build Horizon Studio](horizon/README.md)
 
 **Before trying the beta** — Windows is unsigned. The Apple silicon app is Developer ID signed and notarized by Apple. Start with a disposable project and review the Auto permission default before sending your first message.
 
@@ -34,7 +34,7 @@ Describe what you want. The orchestrator drafts the whole project as one plan, s
 
 ### Topics that know what they depend on
 
-Each approved section becomes a topic with its own agent thread, a priority from P2 to P5, and links to the work it is waiting for. Select a topic to open its thread beside the orchestrator.
+Each approved section becomes a topic with its own agent thread, an importance label, and links to the work it is waiting for. Select a topic to open its thread beside the orchestrator.
 
 ![A topic agent rendering test images while the other topics wait for it to finish](docs/project-orchestration/topic-working.gif)
 
@@ -48,9 +48,9 @@ A topic can finish its first turn while a reviewer is still checking the work. W
 
 The dashboard shows when work is running, waiting for review, waiting for you, paused, blocked or complete.
 
-In the Windows Pilot, the desktop checks approved single-device projects while you’re signed in, including after reopening or reconnecting. After 90 seconds of inactivity, it can ask the orchestrator to check unfinished work. A saved receipt limits this to one request per approval and latest topic run. Paused queues, pending decisions and uncertain deliveries prevent automatic recovery.
+On Windows, the desktop checks approved single-device projects while you’re signed in, including after reopening or reconnecting. After 90 seconds of inactivity, it can ask the orchestrator to check unfinished work. A saved receipt limits this to one request per approval and latest topic run. Paused queues, pending decisions and uncertain deliveries prevent automatic recovery.
 
-Stall alerts follow your in-app and desktop notification preferences. Monitoring stops when Pilot closes.
+Stall alerts follow your in-app and desktop notification preferences. Monitoring stops when the app closes.
 
 ### Dashboard views
 
@@ -146,12 +146,25 @@ All your projects in one place, with search, favorites and compact tiles. Start 
 ### Also included, with less testing
 
 - **History import:** review existing threads in groups and sort them into project topics
-- **Work across devices:** keep one project identity across machines, compare branches, and approve clean fast-forwards. This has only been tested in simulations
+- **Work across devices:** keep one project identity across machines, compare branches, and approve clean fast-forwards. Test with a disposable branch first
 - **History & simulation lab:** try project states in development without running real agents
+
+## Following work across devices
+
+<table><tr>
+<td valign="top" width="55%"><img src="docs/project-orchestration/beta10-work.png" alt="Desktop showing the Studio Mac worker, topic importance and a remaining dependency"></td>
+<td valign="top"><img src="docs/project-orchestration/beta10-phone.png" alt="Phone browser showing Chat, Work and Plans with the Mac assignment visible"></td>
+</tr></table>
+
+In this example, **Verify on Mac** belongs to the Wildlife topic. Its device and status appear next to the assignment. Open it to inspect the remote worker. A linked preview is read-only. A direct desktop connection gives you the controls your permissions allow.
+
+Importance reflects the most urgent unfinished work in a topic. Execution order also accounts for prerequisites. When a prerequisite clears, it drops out of the list. Expand a parent to inspect its workers.
+
+On a phone, connect to the same private network and open a pairing link from **Settings → Sharing & access** in your browser. For monitoring, choose read-only access and keep only **View environment**. This covers the environment, including other projects. Switch between **Chat**, **Work** and **Plans** without leaving the dashboard.
 
 ## Using two computers
 
-Install Horizon Studio beta 4 on both machines. Sharing stays off until enabled. Administrator policies still apply.
+Install Horizon Studio beta 10 on both machines. Sharing stays off until enabled. Administrator policies still apply.
 
 1. On the host, open **Settings → Sharing & access**. Choose a private connection method. For a tailnet, enable Tailscale HTTPS and wait for its address. Check for existing Serve routes before changing the configuration.
 2. Under **Authorized clients**, create a link. On the other computer, use **Add environment** with the host address and temporary pairing code.
@@ -160,11 +173,13 @@ Install Horizon Studio beta 4 on both machines. Sharing stays off until enabled.
 
 An agent link lets agents contact the other computer. Choose **Add to desktop** in the sidebar to browse that computer’s projects. The sidebar shows desktop availability and the agent link’s status and access level separately.
 
-**Current limits** — Registered projects cannot dispatch workers to another machine. Auto links allow task operations, but creating a remote project or cloning a repository requires additional permissions. Live multi-device edits and merge recovery are experimental.
+For a first assignment, open the same repository on both hosts and push the commit you want the worker to use. Ask the orchestrator to delegate one approved topic to the other machine. Check the reported host and review the returned branch before merging.
+
+**Current limits** — The worker needs a compatible provider, permission to run and access to the requested commit. Linking alone does not grant permission to clone repositories. Cross-device execution and merge recovery remain experimental.
 
 ## Try it
 
-There are no prebuilt downloads. You need [Vite+](https://viteplus.dev/guide/), which supplies the right Node version, and at least one supported coding agent that is installed and signed in.
+[Download the desktop beta](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.10) or build from source. For development you need [Vite+](https://viteplus.dev/guide/), which supplies the right Node version, and at least one supported coding agent that is installed and signed in.
 
 ```sh
 git clone -c core.longpaths=true https://github.com/TheTwistyTie/project-orchestration.git
@@ -187,11 +202,11 @@ This is a personal, experimental project.
 
 - Use on real projects has only just started. Most earlier testing used simulated agents
 - Autonomous work uses your own provider accounts and can use a lot of quota. Start with a low worker limit
-- Work across several devices has not been proven on real machines
-- Web and desktop have the full feature. Mobile has only small supporting changes
+- Windows and Mac connectivity has been tested. End-to-end remote topic execution still needs live workload validation
+- Phone access uses the web dashboard. This release includes no native iOS app
 - Many new labels are in English only
 
-**About the images:** all of them are captures of the running app with real agents. "Mountain Valley" is a real project being built with this fork, using autonomous delegation and four workers. "Harbor Lights" and the other tiles are a small demo. Images are cropped to leave out the upstream wordmark, waiting time is cut from the GIFs, and one local file path is covered.
+**About the images:** the plan and beta 10 dashboard captures use simulated data. Earlier walkthroughs show the running app with real agents. "Mountain Valley" is a real project being built with this fork, using autonomous delegation and four workers. "Harbor Lights" and the other tiles are a small demo. Images are cropped to leave out the upstream wordmark, waiting time is cut from the GIFs, and one local file path is covered.
 
 ## How this repository is organized
 

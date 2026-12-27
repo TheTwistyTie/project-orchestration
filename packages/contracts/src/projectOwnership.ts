@@ -246,6 +246,8 @@ export const ProjectPlan = Schema.Struct({
       revision: NonNegativeInt,
     }),
   ),
+  advisory: Schema.optionalKey(Schema.Array(ThreadId)),
+  milestones: Schema.optionalKey(Schema.Array(ThreadId)),
   ...PlanDraft.fields,
   id: ThreadId,
   coordinator: ThreadId,
@@ -273,6 +275,10 @@ export const ProjectOutline = Schema.Struct({
     Schema.Struct({
       title: PlanDraft.fields.title,
       objective: PlanDraft.fields.objective,
+      softAfter: Schema.optionalKey(Schema.Array(NonNegativeInt).check(Schema.isMaxLength(16))),
+      milestoneAfter: Schema.optionalKey(
+        Schema.Array(NonNegativeInt).check(Schema.isMaxLength(16)),
+      ),
       after: Schema.optionalKey(Schema.Array(NonNegativeInt).check(Schema.isMaxLength(16))),
       dependsOn: PlanDraft.fields.dependsOn,
       priority: Schema.optionalKey(TopicPriority),
@@ -287,6 +293,7 @@ const AgentChoice = Schema.Struct({
   effort: Schema.Literals(["inherit", "low", "medium", "high"]),
 });
 export const ProjectAgentSettings = Schema.Struct({
+  delivery: Schema.optionalKey(Schema.Literals(["rapid", "balanced", "production"])),
   profile: Schema.Literals(["balanced", "performance", "quality", "economy", "custom"]),
   topic: AgentChoice,
   worker: AgentChoice,

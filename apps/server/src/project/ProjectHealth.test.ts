@@ -11,6 +11,7 @@ it.effect(
       const sql = yield* SqlClient.SqlClient;
       yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,project_id TEXT,deleted_at TEXT,payload_json TEXT)`;
       yield* sql`CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,run_id TEXT,requested_at TEXT,completed_at TEXT,status TEXT,payload_json TEXT)`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT,payload_json TEXT)`;
       yield* sql`CREATE TABLE orchestration_command_receipts(command_id TEXT,status TEXT,command_type TEXT)`;
       yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('parent','p',NULL,'{}'),('topic','p',NULL,'{}')`;
       const at = "2026-12-23T05:00:00Z";

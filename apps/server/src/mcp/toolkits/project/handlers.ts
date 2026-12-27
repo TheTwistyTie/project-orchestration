@@ -1,3 +1,4 @@
+import { workerProject } from "../../../project/WorkerRepository.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { checkUnmanagedTarget } from "../../../project/ProjectCapacity.ts";
 import {
@@ -390,19 +391,6 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
-      const projectId =
-        input.scratch === true
-          ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
-              Effect.flatMap((folders) => folders.ensureScratchProject),
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: error.message,
-                  }),
-              ),
-            )).projectId
-          : yield* resolveProjectId(context, input.projectId);
       // A retry of an accepted launch replays it: it keeps the model it started
       // with and skips the checks only a new launch needs, which the project
       // may no longer pass, such as a base branch deleted since.
@@ -413,6 +401,48 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
+      const worker = input.workerRepository;
+      if (
+        worker !== undefined &&
+        (!input.workerCommit ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.workerCommit) ||
+          !scope.client?.linked ||
+          !input.delegatedFrom ||
+          !input.clientRequestId ||
+          !input.projectId ||
+          input.scratch ||
+          input.reviewPullRequest ||
+          input.workspaceStrategy?.type !== "worktree" ||
+          input.workspaceStrategy.baseRef !== undefined ||
+          !input.workspaceStrategy.startFromOrigin)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Project workers require a linked caller and an isolated origin worktree.",
+        });
+      }
+      const projectId =
+        worker !== undefined
+          ? replaying && launched
+            ? launched.projectId
+            : yield* workerProject(
+                worker,
+                input.projectId!,
+                scope.client!.sessionId,
+                runtimeMode === "auto" || runtimeMode === "full-access",
+              )
+          : input.scratch === true
+            ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
+                Effect.flatMap((folders) => folders.ensureScratchProject),
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.message,
+                    }),
+                ),
+              )).projectId
+            : yield* resolveProjectId(context, input.projectId);
       const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
       if (!replaying && Option.isSome(sql))
         yield* checkUnmanagedTarget(sql.value, projectId).pipe(
@@ -459,7 +489,28 @@ const launchesThread = McpToolAccess.startsThreads(
           ),
         };
       } else if (input.workspaceStrategy?.type === "worktree") {
-        if (input.workspaceStrategy.baseRef !== undefined) {
+        if (worker !== undefined && input.workerCommit && project && !replaying) {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const mismatch = () =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "The source commit is unavailable on this device. Check origin access and publication with the user. No worker started.",
+            });
+          const base = yield* git
+            .fetchRefCommit({
+              cwd: project.workspaceRoot,
+              remoteName: "origin",
+              ref: input.workerCommit,
+            })
+            .pipe(Effect.mapError(mismatch));
+          if (base.commitSha !== input.workerCommit) return yield* mismatch();
+          workspaceStrategy = {
+            type: "worktree",
+            baseRef: GitRefName.make(base.commitSha),
+            startFromOrigin: false,
+          };
+        } else if (input.workspaceStrategy.baseRef !== undefined) {
           workspaceStrategy = {
             ...input.workspaceStrategy,
             baseRef: input.workspaceStrategy.baseRef,

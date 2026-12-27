@@ -90,7 +90,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: linkDependencies,
 })
   .annotate(Tool.Title, "Get orchestration capabilities")
   .annotate(Tool.Readonly, true)
@@ -112,7 +112,7 @@ const ProjectGoalTool = Tool.make("t3_project_goal", {
 
 const ProjectTopicTool = Tool.make("t3_project_topic", {
   description:
-    "Project coordinator only. list returns the current outline and plans. Use outline to save or replace ONE chat draft {title, sections:[{title, objective, after?: earlier section numbers starting at 1, dependsOn?: existing topic IDs, kind?: persistent or task, priority?: 2-5, autoTarget?}]}. Auto topic models require autoTarget {providerInstanceId,model,reason} per section from orchestrator_capabilities. Omit for inherited/fixed models. Only use propose for individual approval mode. After approval use create by approved id. Never substitute ordinary threads.",
+    "Project coordinator only. list returns the current outline and plans. Use outline to save or replace ONE chat draft {title, sections:[{title, objective, after?: hard dependencies by earlier section number starting at 1, softAfter?: advisory numbers, milestoneAfter?: accepted milestone numbers, dependsOn?: existing topic IDs, kind?: persistent or task, priority?: 2-5, autoTarget?}]}. Auto topic models require autoTarget {providerInstanceId,model,reason} per section from orchestrator_capabilities. Omit for inherited/fixed models. Only use propose for individual approval mode. After approval use create by approved id. Never substitute ordinary threads.",
   parameters: TopicInput,
   success: TopicOutput,
   failure: OrchestratorMcpFailure,
@@ -130,7 +130,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: linkDependencies,
 })
   .annotate(Tool.Title, "Delegate a child task")
   .annotate(Tool.Destructive, true)
@@ -389,6 +389,18 @@ const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
 const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   description:
     "List linked environments (the user's other machines) and whether each answers now. Pass one's `environmentId` to a tool to act there; `delegate_task` takes `target.environmentId`. Expired: link it again with `t3_environment_link`.",
+  parameters: Schema.Struct({
+    rankWorkers: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Rank reachable writable peers by available providers, OS and live host load. First eligible machine is preferred. Pass its environmentId to delegate_task.",
+      }),
+    ),
+    platform: Schema.optional(
+      Schema.String.annotate({ description: "Require this OS, e.g. darwin, win32 or linux." }),
+    ),
+    model: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  }),
   success: OrchestratorMcpEnvironmentLinksResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
