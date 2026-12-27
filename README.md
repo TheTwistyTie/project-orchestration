@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **This is an unofficial fork based on the [T3 Code source code](https://github.com/pingdotgg/t3code).** It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app, go to the [original repository](https://github.com/pingdotgg/t3code).
 
-[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.10) · [Build Horizon Studio](horizon/README.md)
+[Download the Windows x64 or Apple silicon prerelease](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.12) · [Build Horizon Studio](horizon/README.md)
 
 **Before trying the beta** — Windows is unsigned. The Apple silicon app is Developer ID signed and notarized by Apple. Start with a disposable project and review the Auto permission default before sending your first message.
 
@@ -104,7 +104,7 @@ The orchestrator reviews each result before marking it done.
 | **Supervised** | Only the orchestrator can delegate             |
 | **Autonomous** | The orchestrator and topic organizers delegate |
 
-Delegation is off until you turn it on. Set a limit of 1, 2, 4 or 8 workers, or pause new assignments without stopping running work.
+New Horizon Studio desktop projects start in Autonomous mode with a four-worker limit. Existing projects retain their settings. Set a limit of 1, 2, 4 or 8 workers, or pause new assignments without stopping running work.
 
 **Limit agent access** lowers the permissions of agents that already exist. Lowering a parent also lowers the topics and subagents under it.
 
@@ -117,6 +117,8 @@ Delegation is off until you turn it on. Set a limit of 1, 2, 4 or 8 workers, or 
 Choose which model and how much reasoning each role gets: topic agents, subagents, reviewers and quality assurance. Start from a profile or set your own.
 
 ![Agent configuration with profiles, role defaults, planning options and permissions for new threads](docs/project-orchestration/agent-configuration.png)
+
+New desktop projects use Auto permissions for the orchestrator. Workers inherit their parent’s permissions within the project limit. Role models default to Auto. The orchestrator discusses one plan for approval, and delegated workers default to separate Git worktrees.
 
 The same page sets how the orchestrator plans, whether workers share a checkout or use worktrees, how often they report, and the permissions new threads start with. An agent cannot grant more access than it has.
 
@@ -164,7 +166,7 @@ On a phone, connect to the same private network and open a pairing link from **S
 
 ## Using two computers
 
-Install Horizon Studio beta 10 on both machines. Sharing stays off until enabled. Administrator policies still apply.
+Install Horizon Studio beta 12 on both machines. Sharing stays off until enabled. Administrator policies still apply.
 
 1. On the host, open **Settings → Sharing & access**. Choose a private connection method. For a tailnet, enable Tailscale HTTPS and wait for its address. Check for existing Serve routes before changing the configuration.
 2. Under **Authorized clients**, create a link. On the other computer, use **Add environment** with the host address and temporary pairing code.
@@ -177,9 +179,15 @@ For a first assignment, open the same repository on both hosts and push the comm
 
 **Current limits** — The worker needs a compatible provider, permission to run and access to the requested commit. Linking alone does not grant permission to clone repositories. Cross-device execution and merge recovery remain experimental.
 
+### Connection monitoring
+
+Keep Horizon Studio open on each computer. A dedicated worker thread checks registered agent links every 15 seconds and again after wake. A device must return the expected environment identity. After three consecutive misses, Horizon requests a desktop notification. It sends another when the connection returns. Allow notifications on each device. An expired link needs to be paired again.
+
+Direct LAN and Tailscale links are checked at their saved addresses. For a [configured two-way SSH bridge](horizon/README.md#built-in-link-monitoring), Windows can also rebuild failed port forwards. The download includes no private tunnel configuration. Monitoring stops when you quit Horizon Studio.
+
 ## Try it
 
-[Download the desktop beta](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.10) or build from source. For development you need [Vite+](https://viteplus.dev/guide/), which supplies the right Node version, and at least one supported coding agent that is installed and signed in.
+[Download the desktop beta](https://github.com/TheTwistyTie/project-orchestration/releases/tag/horizon-v0.2.0-beta.12) or build from source. For development you need [Vite+](https://viteplus.dev/guide/), which supplies the right Node version, and at least one supported coding agent that is installed and signed in.
 
 ```sh
 git clone -c core.longpaths=true https://github.com/TheTwistyTie/project-orchestration.git

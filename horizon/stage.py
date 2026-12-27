@@ -6,10 +6,10 @@ app.mkdir()
 for component,out in [('desktop','dist-electron'),('server','dist'),('web','dist')]:
  dest=app/'apps'/component/out if component!='web' else app/'apps/server/dist/client'
  shutil.copytree(root/'apps'/component/out,dest,ignore=shutil.ignore_patterns('*.map','.vite'))
-for name in ['boot.cjs','recycle.cjs']:shutil.copyfile(root/'horizon'/name,app/name)
+for name in ['boot.cjs','recycle.cjs','connection.cjs','connection-worker.cjs']:shutil.copyfile(root/'horizon'/name,app/name)
 shutil.copyfile('LICENSE',app/'LICENSE')
 shutil.copytree('third-party-licenses',app/'third-party-licenses')
-(app/'package.json').write_text(json.dumps(dict(name='horizon-studio',productName='Horizon Studio',main='boot.cjs',version='0.2.0-beta.10')))
+(app/'package.json').write_text(json.dumps(dict(name='horizon-studio',productName='Horizon Studio',main='boot.cjs',version='0.2.0-beta.12')))
 def replace(p,a,b):
  s=p.read_text('utf8');assert s.count(a)==1,a;p.write_text(s.replace(a,b),'utf8')
 d=app/'apps/desktop/dist-electron'

@@ -60,6 +60,8 @@ export function pilotAgentDefaults(): ProjectAgentSettings {
   const auto = (role: (typeof agentRoles)[number]) => ({ ...settings[role], auto: true });
   return {
     ...settings,
+    workspace: "worktree",
+    individualApprovals: false,
     topic: auto("topic"),
     worker: auto("worker"),
     reviewer: auto("reviewer"),

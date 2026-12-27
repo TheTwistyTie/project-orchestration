@@ -2166,7 +2166,8 @@ it.effect.each([
       implement: false,
       planning: "discuss",
       reports: "detailed",
-      workspace: "auto",
+      workspace: "worktree",
+      individualApprovals: false,
     });
     for (const role of ["topic", "worker", "reviewer", "qa"] as const)
       assert.deepEqual(stored?.agentSettings?.[role], { auto: true, model: null, effort: "high" });

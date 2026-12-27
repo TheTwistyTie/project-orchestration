@@ -13,4 +13,5 @@ else {
  if(!fs.existsSync(client))fs.writeFileSync(client,JSON.stringify({projectDashboardEnabled:true,onboardingCompletedAt:new Date().toISOString(),labsWarningAccepted:true,githubStarPromptDismissed:true}),{flag:"wx"});
  if(process.platform==="win32")require("./recycle.cjs").install(state,path.join(home,"projects"));
  require("./apps/desktop/dist-electron/boot.cjs");
+ app.whenReady().then(()=>require("./connection.cjs").start(state));
 }

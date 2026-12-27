@@ -1,4 +1,4 @@
-# Building Horizon Studio 0.2.0-beta.10
+# Building Horizon Studio 0.2.0-beta.12
 
 Use a fresh, disposable checkout. The release preparation step changes source strings, the Electron identity and web assets in that checkout. The development checkout keeps its existing profile and test fixtures.
 
@@ -24,3 +24,11 @@ If interrupted after signing, run `python3 /path/to/horizon/macos-release.py res
 ## Before publication
 
 Launch both apps with empty profiles. Verify the window, local backend, project gallery and branding. Check the archives for profile data, verify ZIP integrity and generate SHA-256 checksums. Use manual updates only. The compatibility protocol, agent tool identifiers and license notices retain their original names.
+
+## Built-in link monitoring
+
+The desktop boot entry starts one Node worker thread after Electron is ready. It reads the local peer registry in read-only mode, probes saved origins every 15 seconds and rechecks on wake. The main process delivers native notifications after three consecutive misses and again on recovery. Expired links require pairing again. A matching environment ID demonstrates reachability only. It does not verify access to tasks.
+
+On Windows, an existing two-way OpenSSH bridge can be configured with a private managed-tunnel.json in the profile userdata directory. Its fields are local and peer environment IDs, host (user@host), and numeric forward, reverse and service ports. The forward must match a registered loopback origin. The worker uses strict SSH host checking and batch authentication. It checks the reverse path through the same SSH session using curl on the Mac. Only the worker's own child can be recycled. Never ship local configuration with a build.
+
+While Horizon is running, connection-health.json in userdata records the process ID, worker thread ID, last check, peer states and optional SSH child PID. This is a diagnostic snapshot and can remain after exit. Monitoring ends when Horizon quits. No Python service, LaunchAgent or Startup shortcut is required. Run node --test horizon/connection.test.cjs to exercise the monitor logic.
